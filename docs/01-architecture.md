@@ -1,0 +1,133 @@
+# 架构
+
+时光游戏仓是一个 pnpm monorepo。桌面端负责浏览和本机队列，服务端负责权威数据和文件。刮削是异步任务，不放在请求线程里做完。
+
+相关文档：[数据模型](02-data-model.md)、[刮削](04-scraping.md)、[路线图](07-roadmap.md)。
+
+## Monorepo
+
+```
+apps/server      HTTP API、数据库、队列、文件存储
+apps/desktop     Tauri 壳 + Vue 界面
+packages/shared  双方都要一致的类型与常量
+docs             设计说明，不参与构建
+```
+
+依赖方向是单向的：`desktop` 和 `server` 都可以依赖 `shared`。`shared` 不依赖任何一个应用，也不访问网络、数据库或文件系统。`desktop` 不引用 `server` 的源码，只通过 HTTP 交谈。
+
+根目录 `package.json` 只保留 workspace 脚本。各应用自己的依赖在对应的 `package.json` 里声明。当前这些依赖都还没有安装。
+
+## 客户端与服务端
+
+**服务端**是唯一的写入权威：
+
+- 保存 Game、Release、Rom、MediaAsset、CloudLink 和刮削任务。
+- 通过 `StorageService` 保存 ROM 与媒体字节。
+- 校验登录，执行分页查询，把刮削请求放进队列。
+- 对外提供文件下载，并在响应里带上大小和校验和。
+
+**客户端**是操作界面：
+
+- 用 Pinia 保存当前列表、详情和本机下载队列。
+- 通过 `src/api` 调用 `/api`。
+- 把下载到的文件放在本机目录，并用服务端给出的校验和核对。
+- 展示网盘链接。第一期不在客户端里实现各家网盘的登录或转存。
+
+Tauri 负责窗口和本机文件对话框。业务请求走 HTTP，不把数据库连接放进桌面进程。
+
+第一期鉴权是单用户：服务端用环境变量里的用户名和密码签发令牌，客户端保存令牌并在请求头携带。多用户、注册和权限分级不在第一期。
+
+## 存储抽象
+
+`apps/server/src/modules/storage` 是文件字节的唯一出入口。业务模块只提交逻辑键和字节，不拼接磁盘路径，也不直接调用对象存储 SDK。
+
+`StorageService` 需要表达的能力：
+
+- 按键写入、读取、删除。
+- 查询是否存在、读取大小。
+- 计算并返回校验和，供 Rom 记录使用。
+
+驱动由 `STORAGE_DRIVER` 选择：
+
+- `local`：写到 `STORAGE_LOCAL_ROOT` 下面。这是第一期的默认，也是唯一要接通的驱动。
+- `s3`：预留给 MinIO 或兼容 S3 的服务。环境变量先留好，驱动留空实现，直到有明确的部署需求。
+
+相同 SHA-1 的 ROM 共用一份字节。数据库里可以有多条 Rom 记录指向同一存储键，删除某条记录时先减少引用，引用归零再删文件。媒体文件同样走这个服务，键空间和 ROM 分开，避免互相覆盖。
+
+## 刮削 worker
+
+刮削适配器只做三件事：搜索、取详情、列出媒体。把外部字段翻译成仓库字段、决定媒体挂在哪一层、以及是否覆盖已有数据，都放在适配器外面的同一套映射里。这样五个来源的差异停在边界上。
+
+适配器运行在 worker 进程（或同一 Nest 进程中的 worker 角色）里。HTTP 请求只负责建任务和查状态。
+
+LaunchBox Games Database 没有官方公开 API。它的适配器读官方发布的元数据压缩包建立本地索引，再实现同样的三个方法。它不请求未公开的网站接口。
+
+## BullMQ 队列
+
+Redis 同时给 BullMQ 和少量热点缓存使用。队列按数据源拆开，避免一个来源的限速拖住其他来源：
+
+| 队列 | 用途 |
+| --- | --- |
+| `scrape.screenscraper` | ScreenScraper 搜索与详情 |
+| `scrape.launchbox` | 对已导入的 LaunchBox 索引做匹配 |
+| `scrape.regvault` | REG-Vault 查询 |
+| `scrape.hfsplay` | HFS-DB 查询 |
+| `scrape.igdb` | IGDB 查询 |
+| `media.fetch` | 把适配器给出的媒体地址收进存储 |
+| `cloud.transfer` | 预留。第一期不注册消费者 |
+
+每个刮削队列的并发数等于该来源允许的并行度。ScreenScraper 的并行度和每日额度以 `ssuserInfos` 的返回为准；IGDB 维持在每秒 4 次以内；REG-Vault 维持在公布的每日与突发限制以内；HFS-DB 在拿到书面额度之前按单并发运行。
+
+任务体携带：来源、范围（一条游戏、一个发行、一个 ROM 或整库）、标识列表、模式。第一期模式只有 `fill-gaps`。任务可以安全重试：补缺按比对键判断，重复执行不会复制媒体，也不会改写手工字段。
+
+`cloud.transfer` 只占名字。将来若某个网盘提供方允许服务端转存，再给这个队列加消费者，并单独做合规审查。
+
+## 数据流
+
+刮削：
+
+```
+桌面端确认刮削
+  → POST /api/scrape/jobs
+  → API 记下任务并按来源投入 BullMQ
+  → worker 调用 ScrapeAdapter
+  → 统一映射写入 Game / Release 的空字段
+  → 新媒体按归属层级写入 MediaAsset
+  → media.fetch 把字节交给 StorageService
+  → 客户端轮询任务后刷新详情
+```
+
+上传与下载：
+
+```
+桌面端提交 ROM 文件
+  → POST /api/roms
+  → StorageService 落盘并计算 crc32、md5、sha1
+  → 若 SHA-1 已存在则复用字节，仍可新建或关联记录
+
+桌面端把某个 Rom 加入下载队列
+  → 队列按 Rom 去重
+  → GET /api/roms/:id/content
+  → 客户端收完后比对校验和，再标记完成
+```
+
+只有链接、没有文件时：
+
+```
+详情页展示 CloudLink
+  → 操作者使用链接和提取码自行处理
+  → POST /api/cloud-links/:id/transfer 保留路径
+  → 第一期返回未实现，不进入 cloud.transfer
+```
+
+## 进程与配置
+
+开发时预期是两个进程：NestJS 听 `PORT`，Tauri 打开本机窗口。PostgreSQL 与 Redis 在本机或邻近机器上，连接串来自环境变量。
+
+密钥只出现在服务端环境。桌面端设置页可以显示「已配置 / 未配置」，不回显密钥，也不把密钥打进安装包。
+
+健康检查放在 `system` 模块，后续用于确认数据库、Redis 和存储目录是否可写。它不承载业务数据。
+
+## 这一阶段的边界
+
+本文只规定职责和数据怎么流动。Nest 模块怎么声明、Prisma 怎么生成、Tauri 怎么打包，都从 M1 开始落地。M1 接通空的服务端和空窗口；M2 才让上面的 HTTP 和存储成为真的。

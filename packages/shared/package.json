@@ -1,0 +1,6 @@
+{
+  "name": "@emucapsule/shared",
+  "version": "0.0.0",
+  "private": true,
+  "description": "时光游戏仓共享类型与常量占位包。不包含 IO，也不包含界面。"
+}

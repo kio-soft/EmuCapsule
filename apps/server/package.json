@@ -1,0 +1,6 @@
+{
+  "name": "@emucapsule/server",
+  "version": "0.0.0",
+  "private": true,
+  "description": "时光游戏仓服务端占位包。依赖与 NestJS 工程在后续里程碑接入。"
+}

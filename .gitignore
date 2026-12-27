@@ -1,0 +1,34 @@
+# dependencies
+node_modules/
+.pnpm-store/
+
+# build output
+dist/
+build/
+*.tsbuildinfo
+.turbo/
+.vite/
+coverage/
+
+# secrets
+.env
+.env.*
+!.env.example
+
+# Rust / Tauri
+target/
+apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/gen/
+apps/desktop/src-tauri/WixTools/
+
+# Prisma generated client (schema and future migrations stay in git)
+apps/server/prisma/generated/
+**/generated/prisma/
+
+# local file storage
+data/
+
+# logs and OS
+*.log
+.DS_Store
+Thumbs.db

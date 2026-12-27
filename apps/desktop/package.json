@@ -1,0 +1,6 @@
+{
+  "name": "@emucapsule/desktop",
+  "version": "0.0.0",
+  "private": true,
+  "description": "时光游戏仓桌面端占位包。Tauri、Vue 与界面依赖在后续里程碑接入。"
+}
