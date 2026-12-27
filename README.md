@@ -89,6 +89,8 @@ pnpm --filter @emucapsule/server dev
 pnpm --filter @emucapsule/desktop dev:vite
 ```
 
+游戏仓库会读取 `config/catalogs/` 下的 CSV 清单。`config/catalogs/fc.csv` 是 FC 平台清单；修改后刷新游戏仓库即可生效。进入游戏详情，可以在对应发行下上传 ROM 或添加网盘链接。格式见 [游戏清单配置](docs/02-data-model.md#游戏清单配置)。
+
 种子数据是一部虚构作品「星海传说」，覆盖日版与美版、美版与欧版共用同一转储、全球版多语言 ROM、汉化版、改版，以及百度网盘（带提取码）和 115 网盘链接。这些记录没有附带 ROM 字节。
 
 ## 里程碑概览

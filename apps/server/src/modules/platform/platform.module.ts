@@ -26,6 +26,7 @@ import {
   type Query as QueryParams,
 } from "../../common/validation";
 import { PrismaService } from "../../prisma/prisma.service";
+import { CatalogService } from "../catalog/catalog.service";
 
 const select = {
   id: true,
@@ -57,10 +58,14 @@ const updateSchema = createSchema.partial();
 
 @Controller("platforms")
 export class PlatformController {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly catalog: CatalogService,
+  ) {}
 
   @Get()
   async list(@Query() query: QueryParams): Promise<Paginated<PlatformDto>> {
+    await this.catalog.sync();
     const { filters, page } = listQuery(query, {
       q: search,
       manufacturer: text.optional(),

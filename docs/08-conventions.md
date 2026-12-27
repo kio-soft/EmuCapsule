@@ -100,6 +100,7 @@
 | 路径 | 放什么 | 不放什么 |
 | --- | --- | --- |
 | `apps/server/src/modules/game` 等 | 该资源的 HTTP、校验和数据库访问 | 界面组件、别的资源的表 |
+| `apps/server/src/modules/catalog` | 读取游戏清单配置并同步到游戏和发行 | ROM 文件内容 |
 | `apps/server/src/modules/storage` | 字节的读写与校验和 | 游戏字段的业务判断 |
 | `apps/server/src/modules/scrape` | 任务、映射、适配器调度 | 某个来源的私有 HTTP 细节可以放在该模块的适配器目录，但不泄漏到来源之外 |
 | `apps/desktop/src/views` | 页面 | 直接拼数据库 |

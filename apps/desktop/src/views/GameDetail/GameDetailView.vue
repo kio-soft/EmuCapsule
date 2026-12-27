@@ -80,7 +80,17 @@ async function load(): Promise<void> {
     if (current !== sequence) return;
     game.value = detail;
     platform.value = plat;
-    releases.value = releaseData.map((r) => r.full);
+    const priority: Record<string, number> = {
+      original: 0,
+      revision: 1,
+      translation: 2,
+    };
+    releases.value = releaseData
+      .map((r) => r.full)
+      .sort(
+        (a, b) =>
+          (priority[a.variantType] ?? 3) - (priority[b.variantType] ?? 3),
+      );
     media.value = [
       ...gameMedia,
       ...releaseData.flatMap((r) => r.media),
@@ -278,6 +288,9 @@ async function searchRoms(): Promise<void> {
     const attached = new Set(targetRelease.value.roms.map((r) => r.id));
     romOptions.value = result.data.filter((r) => !attached.has(r.id));
     selectedRom.value = romOptions.value[0]?.id ?? "";
+    if (!romQuery.value.trim() && romOptions.value.length === 0) {
+      attachMode.value = "upload";
+    }
   } catch (caught) {
     formError.value = errorMessage(caught);
   }
@@ -536,7 +549,9 @@ const dialogTitle = computed(() => {
 
         <div class="subsection">
           <h4>ROM 文件（{{ release.roms.length }}）</h4>
-          <p v-if="!release.roms.length" class="muted">这个发行还没有关联 ROM</p>
+          <p v-if="!release.roms.length" class="muted">
+            这个发行还没有关联 ROM，可以上传 ROM，或添加整包网盘链接。
+          </p>
           <div v-for="rom in release.roms" :key="rom.id" class="rom">
             <div class="rom-head">
               <div class="grow">

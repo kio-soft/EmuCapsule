@@ -35,6 +35,7 @@ import {
 } from "../../common/validation";
 import { PrismaService, type Tx } from "../../prisma/prisma.service";
 import { StorageCleanupService } from "../storage/storage-cleanup.service";
+import { CatalogService } from "../catalog/catalog.service";
 
 const region = vocabulary("region", REGIONS, "REGION_UNKNOWN");
 const variantType = vocabulary(
@@ -117,12 +118,14 @@ export class ReleaseController {
   constructor(
     private readonly prisma: PrismaService,
     private readonly cleanup: StorageCleanupService,
+    private readonly catalog: CatalogService,
   ) {}
 
   private async listWhere(
     query: QueryParams,
     gameId?: string,
   ): Promise<Paginated<ReleaseSummary>> {
+    await this.catalog.sync();
     const { filters, page } = listQuery(query, {
       q: search,
       region: region.optional(),
@@ -139,6 +142,7 @@ export class ReleaseController {
       platformId?: string;
     };
     const where: Prisma.ReleaseWhereInput = {
+      catalogHidden: false,
       ...(gameId !== undefined ? { gameId } : f.gameId ? { gameId: f.gameId } : {}),
       ...(f.platformId ? { game: { platformId: f.platformId } } : {}),
       ...(f.region ? { region: f.region } : {}),

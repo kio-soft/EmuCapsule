@@ -382,8 +382,19 @@ export class ScrapeService implements OnApplicationBootstrap, BeforeApplicationS
             job.scope === "game"
               ? { id: { in: job.targetIds } }
               : job.scope === "platform"
-                ? { platformId: { in: job.targetIds } }
-                : {},
+                ? {
+                    platformId: { in: job.targetIds },
+                    OR: [
+                      { catalogHidden: false },
+                      { releases: { some: { catalogKey: null } } },
+                    ],
+                  }
+                : {
+                    OR: [
+                      { catalogHidden: false },
+                      { releases: { some: { catalogKey: null } } },
+                    ],
+                  },
           select: { id: true },
           orderBy: [{ createdAt: "asc" }, { id: "asc" }],
         });
