@@ -2,5 +2,45 @@
   "name": "@emucapsule/server",
   "version": "0.0.0",
   "private": true,
-  "description": "时光游戏仓服务端占位包。依赖与 NestJS 工程在后续里程碑接入。"
+  "description": "时光游戏仓服务端",
+  "scripts": {
+    "dev": "nest start --watch",
+    "build": "nest build",
+    "start": "node dist/main.js",
+    "lint": "tsc --noEmit -p tsconfig.json",
+    "test": "tsx --test src/config/env.test.ts src/modules/storage/storage.test.ts src/modules/scrape/adapters/adapters.test.ts src/modules/scrape/scrape-mapping.test.ts",
+    "prisma:generate": "node scripts/prisma-generate.mjs",
+    "prisma:migrate": "prisma migrate deploy",
+    "db:seed": "prisma db seed"
+  },
+  "prisma": {
+    "seed": "tsx prisma/seed.ts"
+  },
+  "dependencies": {
+    "@emucapsule/shared": "workspace:*",
+    "@nestjs/common": "^11.0.12",
+    "@nestjs/config": "^4.0.2",
+    "@nestjs/core": "^11.0.12",
+    "@nestjs/platform-express": "^11.0.12",
+    "@prisma/client": "^6.5.0",
+    "bullmq": "^5.81.6",
+    "cron-parser": "^5.12.0",
+    "ioredis": "^5.11.1",
+    "multer": "^2.5.0",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2",
+    "saxes": "^6.0.0",
+    "yauzl": "^3.4.0",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@nestjs/cli": "^11.0.6",
+    "@types/express": "^5.0.1",
+    "@types/multer": "^2.3.0",
+    "@types/node": "^22.13.10",
+    "@types/yauzl": "^3.4.0",
+    "prisma": "^6.5.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.3"
+  }
 }

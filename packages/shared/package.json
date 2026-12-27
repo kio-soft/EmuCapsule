@@ -2,5 +2,23 @@
   "name": "@emucapsule/shared",
   "version": "0.0.0",
   "private": true,
-  "description": "时光游戏仓共享类型与常量占位包。不包含 IO，也不包含界面。"
+  "description": "时光游戏仓共享类型与常量。不包含 IO，也不包含界面。",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "dev": "tsc -p tsconfig.json --watch --preserveWatchOutput",
+    "lint": "tsc -p tsconfig.json --noEmit",
+    "test": "tsx --test src/constants/constants.test.ts"
+  },
+  "devDependencies": {
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.3"
+  }
 }

@@ -51,7 +51,7 @@ LaunchBox Games Database（gamesdb.launchbox-app.com）资料全，适合补开�
 
 限制与接法：
 
-- 适配器在任务开始前把压缩包导入本地索引。`fetchSearch` 与 `fetchGameDetail` 查这份额索引。
+- 操作者调用 `POST /api/scrape/launchbox/import` 把压缩包导入本地索引。`fetchSearch` 与 `fetchGameDetail` 查这份索引。索引超过 `LAUNCHBOX_REFRESH_HOURS` 后，任务开始前刷新；刷新失败时继续使用已有索引。
 - 压缩包是否包含图片二进制、图片文件名能否还原成可下载地址，以包内实际内容为准。不能还原的媒体项直接跳过。
 - 不抓取网页，不调用 `api.gamesdb.launchbox-app.com` 一类未公开地址。
 - 导入是批量行为，不占用按请求计费的配额；重复导入按压缩包的标识跳过未变化的版本。
@@ -80,7 +80,7 @@ HFS-DB（db.hfsplay.fr）是 HFSPlay 的游戏资料库，媒体种类多，名�
 
 - 官方 FAQ 说明有 API，凭据通过 Discord 的 `#hfsdb` 或维护者联系发放，不公开注册。
 - 社区前端以 `用户名:密码` 的开发者登录使用。对应 `HFSPLAY_USER`、`HFSPLAY_PASSWORD`。
-- 公开文档没有稳定的路径清单。适配器在申请到文档后再绑定具体 URL，本文不猜测端点。
+- 适配器使用 `HFSPLAY_API_BASE`，默认 `https://db.hfsplay.fr/api/v1`。通过 `/auth/token` 取得令牌，再查询 `/games` 和 `/games/:id`。未配置凭据时不发送请求。
 
 限制：
 
@@ -144,13 +144,21 @@ IGDB（api.igdb.com/v4）由 Twitch 提供，擅长简介、封面和截图，�
 (ownerType, ownerId, mediaType, region, source)
 ```
 
-- 键已存在：跳过，不重新下载。
-- 键不存在：写入 MediaAsset，并把字节放进 `media.fetch`。
+- 键已存在且 `status = stored`、文件仍在：跳过，不重新下载。即使来源地址发生变化，也保留已有文件。
+- 键已存在且 `status = pending`：由原任务继续下载，不重复入队。
+- 键不存在且来源提供了地址：写入 `status = pending` 的 MediaAsset，保存 `sourceUrl`，并把下载任务放进 `media.fetch`。
+- 键已存在但是 `missing` 或 `failed`，或已保存的文件丢失：来源提供地址时重新下载。
+- 同一响应中相同键有多条媒体时，只取优先级最高的一条。
+- 某个媒体类型在该游戏的这个来源下完全没有可用媒体：在 Game 上记录一条 `region` 为空、`status = missing` 的记录。重复执行不重复创建。之后该类型出现时，删除被取代的缺失占位记录。
+- 媒体下载返回 `404` 或 `410` 时记为 `missing`。其他下载错误在重试耗尽后记为 `failed`。
+- 下载成功后记录 `stored`，并保存 SHA-1（`checksum`）、CRC32、MD5、大小和图片尺寸。
 - `region` 为空也参与比较。空地区和 `jp` 是两张图。
 - 五个来源互不覆盖。界面按回退规则挑选要显示的那一张。
 - 手工上传的 `source = upload` 不会被同类型的刮削结果替换。
 
 整库任务可以重复执行。第二次应当只剩下少量新的空字段和新的媒体键。
+
+补缺任务支持单个游戏、发行、ROM、整个平台和整库，也可以通过定时计划触发。ROM 必须关联到唯一的游戏；关联多个游戏时，改为按游戏刮削。
 
 ## 限速与合规
 
@@ -161,6 +169,8 @@ IGDB（api.igdb.com/v4）由 Twitch 提供，擅长简介、封面和截图，�
 - 密钥放在服务端环境变量。日志可以打来源名和 HTTP 状态，不打密钥、口令和完整授权头。
 - 刮削来的文字和图片进入操作者自己的库。本仓库的 MIT 许可证不覆盖这些内容，也不授予再分发权利。
 - 适配器不提供「按游戏名到网上找 ROM」的能力。输入是库里已有的条目和操作者给出的文件。
+
+临时错误按指数退避重试，默认最多尝试 3 次，由 `SCRAPE_MAX_ATTEMPTS` 和 `SCRAPE_RETRY_DELAY_MS` 配置。限速和额度暂停不计入普通重试次数。服务端每 30 秒检查一次，恢复数据库中待处理但队列中已丢失的任务。
 
 ## 密钥怎么配置
 

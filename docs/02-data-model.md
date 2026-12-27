@@ -2,7 +2,7 @@
 
 藏品是三级结构：**Game → Release → Rom**。Rom 与 Release 是多对多。媒体和网盘链接挂在这三级的确定位置上，避免同一张封面或同一条链接说不清属于谁。
 
-本文用文字说明关系和约束。`apps/server/prisma/schema.prisma` 保持占位，完整模型留到 M1。
+本文用文字说明关系和约束。M1 的 `apps/server/prisma/schema.prisma` 按这些实体建表。来源编号映射是 `GameSource`。刮削运行记录 `ScrapeSource`、`ScrapeJob`、`ScrapeLog` 也在 M1 建表，接口仍留到 M2 / M3。
 
 相关文档：[API](03-api.md)、[刮削](04-scraping.md)、[网盘](05-cloud-storage.md)。
 
@@ -25,11 +25,11 @@ CloudLink * ──> Rom | Release
                 单文件用 romId，整包用 releaseId
 ```
 
-刮削任务、下载登记是运行记录，不属于这张藏品图。它们在实现 M2、M3 时另表保存，字段以对应 API 文档为准。
+刮削任务、下载登记是运行记录，不属于这张藏品图。M1 已经建好 `ScrapeSource`、`ScrapeJob`、`ScrapeLog`。下载登记表 `DownloadTask` 在 M2 建立，`romId` 与 `releaseId` 恰有一个非空，同一个对象只保留一条登记。登录会话保存在 `AuthSession`，只存令牌摘要和过期时间。
 
 ## Platform
 
-平台是受控词表，由种子数据维护。第一期不开放「随意新建平台」的接口。
+平台是受控词表，初始数据由种子维护。操作者可以通过接口创建、修改和删除平台；仍有游戏或 ROM 的平台不能删除。
 
 建议字段：`id`、`code`（如 `fc`、`snes`、`md`）、`name`、`manufacturer`。`code` 唯一，并作为刮削源平台代码的映射键。各数据源自己的平台编号放在映射表或常量里，不写进 Platform 的主列，以免一个字段同时表示五种编号体系。
 
@@ -43,7 +43,7 @@ Game 是某平台上的一部作品。
 
 `userEditedFields` 记录操作者改过的字段名。补缺写入前先看这张名单，名单里的字段保持原值。
 
-外部编号（ScreenScraper 的游戏号、IGDB 的 id、REG-Vault 的 slug 等）单独放在来源映射里：`source` + `sourceId` + `gameId`。它们不是 Game 的固有属性，一个游戏可以同时对应多个来源。
+外部编号（ScreenScraper 的游戏号、IGDB 的 id、REG-Vault 的 slug 等）单独放在来源映射里：`source` + `sourceId` + `gameId`。它们不是 Game 的固有属性，一个游戏可以同时对应多个来源。`GameSource` 还保存去除凭据后的原始资料 `rawPayload`、统一映射后的 `normalized` 和获取时间 `fetchedAt`。
 
 删除 Game 时，若仍有 Release，第一期拒绝删除。操作者先处理发行。
 
@@ -105,7 +105,9 @@ BIOS 不放进这条关联。需要 BIOS 才能启动是第二期的事。
 
 媒体多态归属：`gameId`、`releaseId`、`romId` **恰有一个非空**。用归属类型加一个标识也可以表达同一约束，落地时二选一，约束内容不变。
 
-建议字段：归属字段、`mediaType`、`region`（可空）、`source`、`storageKey`、`sourceUrl`、`width`、`height`、时间戳。
+建议字段：归属字段、`mediaType`、`region`（可空）、`source`、`storageKey`、`sourceUrl`、`width`、`height`、`status`、`checksum`、`crc32`、`md5`、`size`、`error`、`scrapeJobId`、时间戳。
+
+`status` 取 `pending`、`stored`、`missing`、`failed`。`checksum` 保存文件的 SHA-1，`size` 是字节数。
 
 `mediaType` 第一期词表：`cover`、`box_back`、`screenshot`、`title_screen`、`logo`、`fanart`、`disc`、`cartridge`、`manual`、`video`、`bezel`、`marquee`。
 
@@ -136,6 +138,14 @@ BIOS 不放进这条关联。需要 BIOS 才能启动是第二期的事。
 
 去重键：`(ownerType, ownerId, provider, normalizedUrl)`。`normalizedUrl` 去掉片段和末尾斜杠后比较，提取码不参与去重。同一地址不同提取码视为同一条，后来的提取码补进空的 `password`。
 
+## 刮削运行记录
+
+`ScrapeJob` 记录来源、范围、状态、进度、执行次数、恢复时间和结束时间。每个目标对应一条 `ScrapeItem`，保存匹配状态、候选、确认结果、`rawPayload` 和映射结果。`ScrapeLog` 保存任务日志。
+
+`ScrapeSchedule` 保存定时计划：来源、范围、目标、`cron`、`timezone`、`enabled`、`lastRunAt` 和 `nextRunAt`。
+
+`LaunchBoxGame` 是 LaunchBox 官方压缩包的本地索引，`LaunchBoxIndex` 记录压缩包标识、ETag、游戏数量和导入时间。
+
 ## 字段锁定与删除顺序
 
 补缺可以写入的文本字段，在 Game 与 Release 上各有一份 `userEditedFields`。API 的 PATCH 一旦改了某个字段，就把字段名放进名单。刮削任务看到名单就跳过。清空字段是手工操作，清空后该字段仍留在名单里，自动任务不会把它填回来；操作者要恢复自动补缺时，从名单里去掉该字段。这个动作放在详情或刮削界面，M4 / M3 再定具体控件。
@@ -149,4 +159,4 @@ BIOS 不放进这条关联。需要 BIOS 才能启动是第二期的事。
 
 ## M1 要落成的内容
 
-M1 把本文的实体、唯一约束、恰有一个非空、自引用和平台一致写成 Prisma 模型，并准备平台种子的位置。M1 不实现 API，也不写刮削映射代码。若模型评审时发现词表需要增减，先改本文再改模型。
+M1 把本文的实体、唯一约束、恰有一个非空、自引用和平台一致写成 Prisma 模型与迁移，并写入平台种子和一份覆盖多地区、同转储、汉化、改版与网盘链接的示例数据。媒体与链接的「恰有一个主人」用迁移里的原生 SQL `CHECK` 保证。M1 不实现 API，也不写刮削映射代码。若模型评审时发现词表需要增减，先改本文再改模型。

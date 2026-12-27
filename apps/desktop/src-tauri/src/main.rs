@@ -1,1 +1,5 @@
-// Tauri 桌面端进程入口占位，后续在此启动 WebView。
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+fn main() {
+    emucapsule_desktop_lib::run();
+}

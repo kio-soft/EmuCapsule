@@ -2,7 +2,7 @@
 
 时光游戏仓（emucapsule）是一套复古游戏仓库管理应用。ROM 与元数据放在服务端，桌面客户端按需下载。使用方式接近 simUI-pulsar 这类库管理器：整理已有的游戏文件、补齐封面和简介、记下网盘位置，而不是在本机散落一堆目录。
 
-当前仓库只有目录骨架和设计文档。依赖、数据库模型、接口和界面都还没有接入。
+当前进度是 M4：服务端提供仓库管理、文件上传下载、网盘链接和元数据刮削接口，文件保存在本地存储中；客户端可以浏览游戏、查看详情、管理刮削任务和修改本机设置。
 
 ## 核心特性
 
@@ -19,12 +19,12 @@
 
 | 位置 | 选型 |
 | --- | --- |
-| 客户端 | Tauri 2、Vue 3、TypeScript、Vite、Pinia、Naive UI |
-| 服务端 | NestJS、TypeScript、Prisma、PostgreSQL、Redis、BullMQ |
+| 客户端 | Tauri 2、Vue 3、TypeScript、Vite、Pinia |
+| 服务端 | NestJS、TypeScript、Prisma、PostgreSQL |
 | 存储 | `StorageService` 抽象。默认本地目录，预留 S3 / MinIO |
 | 仓库 | pnpm workspace，`apps/*` 与 `packages/*` |
 
-这些选型写在文档里，本阶段不安装依赖，也不生成工程配置。
+服务端使用本地存储驱动，并把刮削任务写入 Redis 队列。客户端使用自建 Vue 组件和统一的深色中文界面。
 
 ## 目录结构
 
@@ -44,18 +44,52 @@ emucapsule/
     └── shared/                双方共用的类型与常量
 ```
 
-`apps/server/src/modules` 按资源拆开：`system`、`game`、`release`、`rom`、`media`、`cloud-link`、`scrape`、`download`、`storage`。客户端页面目录对应仓库、详情、刮削、下载和设置。占位文件只有一行注释。
-
 ## 快速开始
 
-下面的步骤是后续里程碑的预期入口，现在执行不会得到可运行的应用。
+1. 安装 Node.js 20+、pnpm 9+、Rust 工具链（打开桌面窗口需要），以及 PostgreSQL。
+2. 创建数据库，例如：
 
-1. 安装 Node.js 20+、pnpm 9+，以及第二期之前才会用到的 Rust 工具链；另备 PostgreSQL 与 Redis。
-2. 复制 `.env.example` 为 `.env`，填上数据库、Redis 和已申请到的刮削凭据。
-3. 在仓库根目录执行 `pnpm install`。
-4. 执行 `pnpm dev` 同时启动服务端和桌面端。
+```sql
+CREATE USER emucapsule WITH PASSWORD 'emucapsule';
+CREATE DATABASE emucapsule OWNER emucapsule;
+```
 
-根目录 `package.json` 里的 `dev`、`build`、`lint`、`test` 目前只是占位脚本。
+3. 复制环境变量模板，并按本机情况修改 `DATABASE_URL`、`REDIS_URL`，同时填写 `AUTH_USERNAME`、`AUTH_PASSWORD` 和 `AUTH_TOKEN_SECRET`：
+
+```powershell
+Copy-Item .env.example .env
+Copy-Item apps/server/.env.example apps/server/.env
+```
+
+4. 在仓库根目录安装依赖：
+
+```powershell
+pnpm install
+```
+
+5. 在空库上执行迁移并写入种子：
+
+```powershell
+pnpm db:migrate
+pnpm db:seed
+```
+
+6. 同时启动服务端和桌面端：
+
+```powershell
+pnpm dev
+```
+
+服务端监听 `http://127.0.0.1:3000`。健康检查是 `GET http://127.0.0.1:3000/api/health`。客户端侧栏底部会显示这次检查的结果。
+
+没有 Rust 时，可以只启动界面，用浏览器打开 `http://127.0.0.1:1420`：
+
+```powershell
+pnpm --filter @emucapsule/server dev
+pnpm --filter @emucapsule/desktop dev:vite
+```
+
+种子数据是一部虚构作品「星海传说」，覆盖日版与美版、美版与欧版共用同一转储、全球版多语言 ROM、汉化版、改版，以及百度网盘（带提取码）和 115 网盘链接。这些记录没有附带 ROM 字节。
 
 ## 里程碑概览
 

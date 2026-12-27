@@ -2,5 +2,28 @@
   "name": "@emucapsule/desktop",
   "version": "0.0.0",
   "private": true,
-  "description": "时光游戏仓桌面端占位包。Tauri、Vue 与界面依赖在后续里程碑接入。"
+  "type": "module",
+  "description": "时光游戏仓桌面客户端",
+  "scripts": {
+    "dev": "tauri dev",
+    "dev:vite": "vite",
+    "build": "vue-tsc --noEmit -p tsconfig.json && vite build",
+    "lint": "vue-tsc --noEmit -p tsconfig.json",
+    "test": "tsx --test src/health-label.test.ts",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@emucapsule/shared": "workspace:*",
+    "pinia": "^2.3.1",
+    "vue": "^3.5.13",
+    "vue-router": "^4.5.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.3.1",
+    "@vitejs/plugin-vue": "^5.2.1",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.3",
+    "vite": "^6.2.2",
+    "vue-tsc": "^2.2.8"
+  }
 }

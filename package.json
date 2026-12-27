@@ -3,14 +3,26 @@
   "version": "0.0.0",
   "private": true,
   "description": "时光游戏仓（emucapsule）：复古游戏仓库管理",
-  "packageManager": "pnpm@9.15.9",
+  "packageManager": "pnpm@10.33.0",
   "engines": {
     "node": ">=20"
   },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "@prisma/client",
+      "@prisma/engines",
+      "esbuild",
+      "prisma",
+      "vue-demi"
+    ]
+  },
   "scripts": {
-    "dev": "echo \"placeholder: workspace dev is not wired yet\"",
-    "build": "echo \"placeholder: workspace build is not wired yet\"",
-    "lint": "echo \"placeholder: workspace lint is not wired yet\"",
-    "test": "echo \"placeholder: workspace test is not wired yet\""
+    "postinstall": "pnpm --filter @emucapsule/shared build && pnpm --filter @emucapsule/server prisma:generate",
+    "dev": "pnpm --filter @emucapsule/shared build && pnpm --parallel --filter @emucapsule/server --filter @emucapsule/desktop dev",
+    "build": "pnpm --filter @emucapsule/shared build && pnpm --filter @emucapsule/server build && pnpm --filter @emucapsule/desktop build",
+    "lint": "pnpm --filter @emucapsule/shared lint && pnpm --filter @emucapsule/server lint && pnpm --filter @emucapsule/desktop lint",
+    "test": "pnpm --filter @emucapsule/shared test && pnpm --filter @emucapsule/server test && pnpm --filter @emucapsule/desktop test",
+    "db:migrate": "pnpm --filter @emucapsule/server prisma:migrate",
+    "db:seed": "pnpm --filter @emucapsule/server db:seed"
   }
 }

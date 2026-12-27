@@ -15,7 +15,7 @@ docs             设计说明，不参与构建
 
 依赖方向是单向的：`desktop` 和 `server` 都可以依赖 `shared`。`shared` 不依赖任何一个应用，也不访问网络、数据库或文件系统。`desktop` 不引用 `server` 的源码，只通过 HTTP 交谈。
 
-根目录 `package.json` 只保留 workspace 脚本。各应用自己的依赖在对应的 `package.json` 里声明。当前这些依赖都还没有安装。
+根目录 `package.json` 只保留 workspace 脚本。各应用自己的依赖在对应的 `package.json` 里声明。
 
 ## 客户端与服务端
 

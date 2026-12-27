@@ -1,1 +1,103 @@
-<!-- 桌面端根组件占位，后续挂载路由、状态与页面。 -->
+<script setup lang="ts">
+import { computed, onMounted, watch } from "vue";
+import { RouterLink, RouterView, useRoute, useRouter } from "vue-router";
+import { session, settings } from "./api/client";
+import LoginForm from "./components/LoginForm.vue";
+import { toasts } from "./labels";
+import { useHealthStore } from "./stores/health";
+
+const health = useHealthStore();
+const route = useRoute();
+const router = useRouter();
+
+onMounted(() => {
+  void health.refresh();
+});
+
+watch(
+  () => session.token,
+  (token, previous) => {
+    if (!token && previous && route.name !== "login" && route.name !== "settings") {
+      void router.replace({ path: "/login", query: { redirect: route.fullPath } });
+    }
+  },
+);
+
+const viewKey = computed(() => `${settings.serverUrl}:${session.revision}`);
+
+function loggedIn(): void {
+  const redirect = route.query.redirect;
+  void router.replace(
+    typeof redirect === "string" && redirect.startsWith("/") && !redirect.startsWith("//")
+      ? redirect
+      : "/",
+  );
+}
+</script>
+
+<template>
+  <div v-if="route.name === 'login'" class="login-page">
+    <div class="login-card panel">
+      <div class="brand large">
+        <span class="brand-mark">时</span>
+        <div>
+          <strong>时光游戏仓</strong>
+          <small>收藏每一个值得重返的世界</small>
+        </div>
+      </div>
+      <h1>登录</h1>
+      <LoginForm @success="loggedIn" />
+      <p class="muted small-text break">服务端：{{ settings.serverUrl }}</p>
+      <RouterLink to="/settings">更改服务端地址</RouterLink>
+    </div>
+  </div>
+
+  <div v-else class="shell">
+    <aside class="sidebar">
+      <RouterLink to="/" class="brand">
+        <span class="brand-mark">时</span>
+        <div>
+          <strong>时光游戏仓</strong>
+          <small>复古游戏收藏</small>
+        </div>
+      </RouterLink>
+      <nav aria-label="主导航">
+        <RouterLink to="/" :class="{ current: route.path === '/' || route.path.startsWith('/games/') }">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z" /></svg>
+          游戏仓库
+        </RouterLink>
+        <RouterLink to="/scrape" :class="{ current: route.path === '/scrape' }">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14ZM20 20l-4-4" /></svg>
+          刮削管理
+        </RouterLink>
+        <RouterLink to="/downloads" :class="{ current: route.path === '/downloads' }">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m-4-4 4 4 4-4M5 19h14" /></svg>
+          下载
+        </RouterLink>
+        <RouterLink to="/settings" :class="{ current: route.path === '/settings' }">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10M14 4v6M6 14v6" /></svg>
+          设置
+        </RouterLink>
+      </nav>
+      <div class="sidebar-footer">
+        <div class="health">
+          <span :class="['dot', health.report?.status === 'ok' ? 'ok' : health.loading ? '' : 'bad']" />
+          <span>{{ health.label }}</span>
+        </div>
+        <button type="button" class="small ghost" :disabled="health.loading" @click="health.refresh()">
+          重新检查
+        </button>
+        <div v-if="session.username" class="muted small-text">用户：{{ session.username }}</div>
+      </div>
+    </aside>
+    <main class="content">
+      <RouterView :key="viewKey" />
+    </main>
+  </div>
+
+  <div class="toasts" aria-live="polite">
+    <div v-for="toast in toasts" :key="toast.id" :class="['toast', toast.kind]">
+      {{ toast.text }}
+    </div>
+  </div>
+</template>

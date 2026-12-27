@@ -1,1 +1,18 @@
-# Tauri 2 桌面壳工程清单占位，依赖与构建配置在后续里程碑补充。
+[package]
+name = "emucapsule-desktop"
+version = "0.0.0"
+description = "时光游戏仓桌面壳"
+authors = ["emucapsule"]
+edition = "2021"
+
+[lib]
+name = "emucapsule_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

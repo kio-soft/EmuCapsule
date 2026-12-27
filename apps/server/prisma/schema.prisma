@@ -1,1 +1,313 @@
-// 数据模型占位。实体关系见 docs/02-data-model.md，此处不定义 model。
+// 时光游戏仓数据模型。关系与约束见 docs/02-data-model.md。
+// MediaAsset / CloudLink 的「恰有一个主人」CHECK、部分唯一索引和跨表约束写在迁移 SQL 里。
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+/// 受控平台词表。Game 与 Rom 都挂在平台上。
+model Platform {
+  id           String   @id @default(cuid())
+  code         String   @unique
+  name         String
+  manufacturer String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  games        Game[]
+  roms         Rom[]
+}
+
+/// 某平台上的一部作品。
+model Game {
+  id               String       @id @default(cuid())
+  platformId       String
+  title            String
+  sortTitle        String
+  description      String?
+  developer        String?
+  publisher        String?
+  releaseYear      Int?
+  userEditedFields String[]     @default([])
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+  platform         Platform     @relation(fields: [platformId], references: [id], onDelete: Restrict)
+  releases         Release[]
+  media            MediaAsset[]
+  sources          GameSource[]
+
+  @@index([platformId])
+  @@index([sortTitle])
+}
+
+/// 外部来源编号。一个游戏可以对应多个来源。
+model GameSource {
+  id         String    @id @default(cuid())
+  source     String
+  sourceId   String
+  gameId     String
+  rawPayload Json?
+  normalized Json?
+  fetchedAt  DateTime?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+  game       Game      @relation(fields: [gameId], references: [id], onDelete: Cascade)
+
+  @@unique([source, sourceId])
+  @@unique([gameId, source])
+}
+
+/// 一次发行或变体。region 与 variantType 正交。
+model Release {
+  id               String         @id @default(cuid())
+  gameId           String
+  title            String
+  region           String
+  variantType      String
+  baseReleaseId    String?
+  language         String?
+  revision         String?
+  userEditedFields String[]       @default([])
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+  game             Game           @relation(fields: [gameId], references: [id], onDelete: Restrict)
+  baseRelease      Release?       @relation("ReleaseBase", fields: [baseReleaseId], references: [id], onDelete: Restrict)
+  variants         Release[]      @relation("ReleaseBase")
+  downloadTasks    DownloadTask[]
+  roms             ReleaseRom[]
+  media            MediaAsset[]
+  cloudLinks       CloudLink[]
+
+  @@index([gameId])
+  @@index([region])
+  @@index([variantType])
+}
+
+/// 一个文件。身份用校验和，不用文件名。相同 SHA-1 可以有多条记录并共用存储键。
+model Rom {
+  id            String         @id @default(cuid())
+  platformId    String
+  fileName      String
+  size          BigInt
+  crc32         String?
+  md5           String?
+  sha1          String?
+  storageKey    String?
+  notes         String?
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+  platform      Platform       @relation(fields: [platformId], references: [id], onDelete: Restrict)
+  releases      ReleaseRom[]
+  media         MediaAsset[]
+  cloudLinks    CloudLink[]
+  downloadTasks DownloadTask[]
+
+  @@index([platformId])
+  @@index([sha1])
+  @@index([storageKey])
+}
+
+/// Release 与 Rom 的多对多。碟号写在关联上。
+model ReleaseRom {
+  releaseId  String
+  romId      String
+  discNumber Int?
+  sortOrder  Int     @default(0)
+  release    Release @relation(fields: [releaseId], references: [id], onDelete: Cascade)
+  rom        Rom     @relation(fields: [romId], references: [id], onDelete: Cascade)
+
+  @@id([releaseId, romId])
+  @@index([romId])
+}
+
+/// 媒体。gameId / releaseId / romId 恰有一个非空，由迁移里的 CHECK 保证。
+model MediaAsset {
+  id          String     @id @default(cuid())
+  gameId      String?
+  releaseId   String?
+  romId       String?
+  mediaType   String
+  region      String?
+  source      String
+  storageKey  String?
+  sourceUrl   String?
+  width       Int?
+  height      Int?
+  status      String     @default("stored")
+  checksum    String?
+  crc32       String?
+  md5         String?
+  size        BigInt?
+  error       String?
+  scrapeJobId String?
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+  scrapeJob   ScrapeJob? @relation(fields: [scrapeJobId], references: [id], onDelete: SetNull)
+  game        Game?      @relation(fields: [gameId], references: [id], onDelete: Cascade)
+  release     Release?   @relation(fields: [releaseId], references: [id], onDelete: Cascade)
+  rom         Rom?       @relation(fields: [romId], references: [id], onDelete: Cascade)
+
+  @@index([gameId])
+  @@index([releaseId])
+  @@index([romId])
+  @@index([mediaType])
+  @@index([storageKey])
+  @@index([status])
+  @@index([scrapeJobId])
+}
+
+/// 网盘链接。romId / releaseId 恰有一个非空。单文件挂 Rom，整包挂 Release。
+model CloudLink {
+  id            String   @id @default(cuid())
+  provider      String
+  url           String
+  normalizedUrl String
+  password      String?
+  isPrimary     Boolean  @default(false)
+  note          String?
+  romId         String?
+  releaseId     String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  rom           Rom?     @relation(fields: [romId], references: [id], onDelete: Cascade)
+  release       Release? @relation(fields: [releaseId], references: [id], onDelete: Cascade)
+
+  @@index([romId])
+  @@index([releaseId])
+  @@index([provider])
+}
+
+/// 刮削来源目录。是否已配置由环境变量决定，不写进这一行。
+model ScrapeSource {
+  id    String      @id
+  label String
+  note  String?
+  jobs  ScrapeJob[]
+}
+
+/// 刮削任务。M1 只建表，入队与执行属于后续里程碑。
+model ScrapeJob {
+  id            String       @id @default(cuid())
+  source        String
+  scope         String
+  mode          String
+  status        String
+  targetIds     String[]     @default([])
+  progressDone  Int          @default(0)
+  progressTotal Int          @default(0)
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+  attempts      Int          @default(0)
+  initialized   Boolean      @default(false)
+  scheduleId    String?
+  resumeAt      DateTime?
+  finishedAt    DateTime?
+  scrapeSource  ScrapeSource @relation(fields: [source], references: [id], onDelete: Restrict)
+  logs          ScrapeLog[]
+  items         ScrapeItem[]
+  media         MediaAsset[]
+
+  @@index([source])
+  @@index([status])
+}
+
+/// 刮削任务中的单个目标。
+model ScrapeItem {
+  id         String    @id @default(cuid())
+  jobId      String
+  scope      String
+  targetId   String
+  gameId     String?
+  status     String    @default("pending")
+  sourceId   String?
+  confirmed  Boolean   @default(false)
+  candidates Json?
+  rawPayload Json?
+  result     Json?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+  job        ScrapeJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@unique([jobId, scope, targetId])
+  @@index([jobId, status])
+}
+
+/// 定时刮削计划。
+model ScrapeSchedule {
+  id        String    @id @default(cuid())
+  source    String
+  scope     String
+  targetIds String[]  @default([])
+  cron      String
+  timezone  String    @default("Asia/Shanghai")
+  enabled   Boolean   @default(true)
+  lastRunAt DateTime?
+  nextRunAt DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  @@index([enabled, nextRunAt])
+}
+
+/// LaunchBox 本地索引中的游戏。
+model LaunchBoxGame {
+  id       String @id
+  platform String
+  name     String
+  data     Json
+
+  @@index([platform])
+}
+
+/// LaunchBox 索引导入记录。
+model LaunchBoxIndex {
+  id           String   @id
+  archiveId    String
+  etag         String?
+  lastModified String?
+  gameCount    Int
+  importedAt   DateTime @default(now())
+  checkedAt    DateTime @default(now())
+}
+
+/// 刮削任务日志。
+model ScrapeLog {
+  id        String    @id @default(cuid())
+  jobId     String
+  level     String
+  message   String
+  createdAt DateTime  @default(now())
+  job       ScrapeJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@index([jobId])
+}
+
+/// 登录会话。只保存令牌摘要，注销时删除。
+model AuthSession {
+  id             String   @id @default(cuid())
+  tokenHash      String   @unique
+  username       String
+  credentialHash String
+  expiresAt      DateTime
+  createdAt      DateTime @default(now())
+
+  @@index([expiresAt])
+}
+
+/// 下载登记。同一个 Rom 或 Release 只保留一条未完成登记。
+model DownloadTask {
+  id        String   @id @default(cuid())
+  romId     String?  @unique
+  releaseId String?  @unique
+  status    String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  rom       Rom?     @relation(fields: [romId], references: [id], onDelete: Cascade)
+  release   Release? @relation(fields: [releaseId], references: [id], onDelete: Cascade)
+
+  @@index([status])
+}

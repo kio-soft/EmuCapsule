@@ -1,6 +1,6 @@
 # 路线图
 
-里程碑按依赖排列。前一个的验收通过之后再开始下一个。当前仓库停在文档和空目录，M1 还没有开始。
+里程碑按依赖排列。前一个的验收通过之后再开始下一个。当前仓库已完成 M4：服务端业务 API、本地存储、五个刮削来源和增量补缺已经接入，客户端提供游戏仓库、游戏详情、刮削管理和设置页面。
 
 相关文档：[架构](01-architecture.md)、[数据模型](02-data-model.md)、[API](03-api.md)、[刮削](04-scraping.md)、[界面](06-client-ui.md)。
 
@@ -12,9 +12,9 @@
 
 - 根脚本 `dev`、`build`、`lint`、`test` 接到真实的 workspace 命令。
 - `apps/server` 成为可启动的 NestJS 应用，接上 Prisma 和配置模块。业务模块仍是空模块。
-- `schema.prisma` 写出 Platform、Game、Release、Rom、ReleaseRom、MediaAsset、CloudLink，以及来源编号映射。约束包括：Rom 与 Release 的多对多、`baseReleaseId` 自引用、媒体恰有一个主人、链接恰有一个主人。
+- `schema.prisma` 写出 Platform、Game、Release、Rom、ReleaseRom、MediaAsset、CloudLink、GameSource，以及 ScrapeSource、ScrapeJob、ScrapeLog。约束包括：Rom 与 Release 的多对多、`baseReleaseId` 自引用、媒体恰有一个主人、链接恰有一个主人。媒体的恰有一个主人写在迁移的原生 SQL `CHECK` 里。
 - 平台种子的脚本位置和一份最小平台清单。
-- `apps/desktop` 成为可打开的 Tauri + Vue 窗口，路由能切到五个空页面。
+- `apps/desktop` 成为可打开的 Tauri + Vue 窗口，路由能切到五个空页面，并显示服务端健康检查。
 - `packages/shared` 放地区、变体、媒体类型、提供方和来源的常量。
 - TypeScript 严格模式打开。
 
@@ -24,6 +24,7 @@
 - 迁移可以在空的 PostgreSQL 上执行成功。
 - 用数据库约束能拒绝「媒体三个归属全空」和「链接同时挂 Rom 和 Release」。
 - 五个页面能打开，页面上只有名称，没有假数据。
+- 桌面窗口能连上服务端，并显示健康检查结果。
 
 M1 不实现 [API](03-api.md) 里的任何一个资源，也不调用外部刮削源。
 
