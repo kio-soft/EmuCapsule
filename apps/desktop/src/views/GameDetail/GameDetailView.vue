@@ -52,6 +52,11 @@ async function load(): Promise<void> {
   try {
     const id = gameId.value;
     const detail = await get<GameDetail>(`/games/${enc(id)}`);
+    if (current !== sequence) return;
+    if (detail.id !== id) {
+      await router.replace({ path: `/games/${enc(detail.id)}`, query: route.query });
+      return;
+    }
     const [plat, releaseList, gameMedia] = await Promise.all([
       get<PlatformDto>(`/platforms/${enc(detail.platformId)}`),
       getAll<Release>(`/games/${enc(id)}/releases`),
@@ -427,7 +432,7 @@ const dialogTitle = computed(() => {
           <div class="row">
             <span class="badge accent">{{ platform?.name }}</span>
             <span v-if="game.releaseYear" class="badge">{{ game.releaseYear }}</span>
-            <span class="badge">{{ releases.length }} 个发行</span>
+            <span class="badge">{{ releases.length }} {{ game.catalogKey ? "个 ROM 条目" : "个发行" }}</span>
           </div>
           <h1>{{ game.title }}</h1>
           <dl class="metadata">
@@ -458,6 +463,96 @@ const dialogTitle = computed(() => {
         </div>
       </div>
 
+      <div class="section-head releases-head">
+        <h2>{{ game.catalogKey ? `ROM 列表（${releases.length}）` : "发行与文件" }}</h2>
+        <button type="button" @click="openRelease">新建发行</button>
+      </div>
+
+      <div v-if="!releases.length" class="empty">
+        <h2>还没有发行</h2>
+        <p>创建发行后可以关联 ROM 和网盘链接。</p>
+        <button type="button" class="primary" @click="openRelease">新建发行</button>
+      </div>
+
+      <article v-for="release in releases" :key="release.id" class="panel release">
+        <div class="release-head">
+          <div class="release-cover">
+            <AuthMedia
+              :media-id="releaseMedia(media, release, 'cover')?.id"
+              :alt="`${release.title} 封面`"
+              :fallback="platform?.name ?? '暂无封面'"
+            />
+          </div>
+          <div class="grow">
+            <div class="row">
+              <h3>{{ release.title }}</h3>
+              <span class="badge">{{ label(regionLabels, release.region) }}</span>
+              <span class="badge">{{ label(variantLabels, release.variantType) }}</span>
+            </div>
+            <p v-if="release.baseReleaseId" class="muted">依据：{{ baseTitle(release.baseReleaseId) }}</p>
+            <p v-if="release.language || release.revision" class="muted">
+              <template v-if="release.language">语言：{{ release.language }}</template>
+              <template v-if="release.language && release.revision"> · </template>
+              <template v-if="release.revision">修订：{{ release.revision }}</template>
+            </p>
+          </div>
+          <div class="row">
+            <button type="button" class="small" @click="openLink('release', release.id, release.title)">
+              添加整包链接
+            </button>
+            <button type="button" class="small" @click="openAttach(release)">添加 ROM</button>
+          </div>
+        </div>
+
+        <p
+          v-if="game.catalogKey && !release.roms.length && !releaseLinks(release.id).length"
+          class="muted release-empty"
+        >
+          待补充 ROM 或网盘
+        </p>
+        <template v-else>
+          <div class="subsection">
+            <h4>整包网盘链接</h4>
+            <CloudLinks v-if="releaseLinks(release.id).length" :links="releaseLinks(release.id)" />
+            <p v-else class="muted">暂无整包网盘链接</p>
+          </div>
+
+          <div class="subsection">
+            <h4>ROM 文件（{{ release.roms.length }}）</h4>
+            <p v-if="!release.roms.length" class="muted">
+              这个发行还没有关联 ROM，可以上传 ROM，或添加整包网盘链接。
+            </p>
+            <div v-for="rom in release.roms" :key="rom.id" class="rom">
+              <div class="rom-head">
+                <div class="grow">
+                  <div class="row">
+                    <span v-if="rom.discNumber" class="badge accent">第 {{ rom.discNumber }} 碟</span>
+                    <strong class="break">{{ rom.fileName }}</strong>
+                  </div>
+                  <p class="muted small-text">
+                    {{ formatSize(rom.size) }}
+                    <template v-if="rom.sha1"> · <span :title="rom.sha1">SHA-1 {{ rom.sha1.slice(0, 12) }}</span></template>
+                  </p>
+                </div>
+                <div class="row">
+                  <button type="button" class="small ghost" @click="openLink('rom', rom.id, rom.fileName)">
+                    添加链接
+                  </button>
+                  <button
+                    type="button"
+                    class="small primary"
+                    :disabled="rom.hasFile === false || downloading.has(rom.id)"
+                    @click="download(rom)"
+                  >
+                    {{ rom.hasFile === false ? "无本地文件" : downloading.has(rom.id) ? "正在下载…" : "下载" }}
+                  </button>
+                </div>
+              </div>
+              <CloudLinks v-if="romLinks(rom.id).length" :links="romLinks(rom.id)" />
+            </div>
+          </div>
+        </template>
+      </article>
       <div class="detail-grid">
         <div class="panel">
           <MediaCarousel :key="game.id" :media="carouselMedia" :owners="owners" />
@@ -500,88 +595,6 @@ const dialogTitle = computed(() => {
         </aside>
       </div>
 
-      <div class="section-head releases-head">
-        <h2>发行与文件</h2>
-        <button type="button" @click="openRelease">新建发行</button>
-      </div>
-
-      <div v-if="!releases.length" class="empty">
-        <h2>还没有发行</h2>
-        <p>创建发行后可以关联 ROM 和网盘链接。</p>
-        <button type="button" class="primary" @click="openRelease">新建发行</button>
-      </div>
-
-      <article v-for="release in releases" :key="release.id" class="panel release">
-        <div class="release-head">
-          <div class="release-cover">
-            <AuthMedia
-              :media-id="releaseMedia(media, release, 'cover')?.id"
-              :alt="`${release.title} 封面`"
-              :fallback="platform?.name ?? '暂无封面'"
-            />
-          </div>
-          <div class="grow">
-            <div class="row">
-              <h3>{{ release.title }}</h3>
-              <span class="badge">{{ label(regionLabels, release.region) }}</span>
-              <span class="badge">{{ label(variantLabels, release.variantType) }}</span>
-            </div>
-            <p v-if="release.baseReleaseId" class="muted">依据：{{ baseTitle(release.baseReleaseId) }}</p>
-            <p v-if="release.language || release.revision" class="muted">
-              <template v-if="release.language">语言：{{ release.language }}</template>
-              <template v-if="release.language && release.revision"> · </template>
-              <template v-if="release.revision">修订：{{ release.revision }}</template>
-            </p>
-          </div>
-          <div class="row">
-            <button type="button" class="small" @click="openLink('release', release.id, release.title)">
-              添加整包链接
-            </button>
-            <button type="button" class="small" @click="openAttach(release)">添加 ROM</button>
-          </div>
-        </div>
-
-        <div class="subsection">
-          <h4>整包网盘链接</h4>
-          <CloudLinks v-if="releaseLinks(release.id).length" :links="releaseLinks(release.id)" />
-          <p v-else class="muted">暂无整包网盘链接</p>
-        </div>
-
-        <div class="subsection">
-          <h4>ROM 文件（{{ release.roms.length }}）</h4>
-          <p v-if="!release.roms.length" class="muted">
-            这个发行还没有关联 ROM，可以上传 ROM，或添加整包网盘链接。
-          </p>
-          <div v-for="rom in release.roms" :key="rom.id" class="rom">
-            <div class="rom-head">
-              <div class="grow">
-                <div class="row">
-                  <span v-if="rom.discNumber" class="badge accent">第 {{ rom.discNumber }} 碟</span>
-                  <strong class="break">{{ rom.fileName }}</strong>
-                </div>
-                <p class="muted small-text">
-                  {{ formatSize(rom.size) }}
-                  <template v-if="rom.sha1"> · <span :title="rom.sha1">SHA-1 {{ rom.sha1.slice(0, 12) }}</span></template>
-                </p>
-              </div>
-              <div class="row">
-                <button type="button" class="small ghost" @click="openLink('rom', rom.id, rom.fileName)">
-                  添加链接
-                </button>
-                <button
-                  type="button"
-                  class="small primary"
-                  :disabled="rom.hasFile === false || downloading.has(rom.id)"
-                  @click="download(rom)"
-                >
-                  {{ rom.hasFile === false ? "无本地文件" : downloading.has(rom.id) ? "正在下载…" : "下载" }}
-                </button>
-              </div>
-            </div>
-            <CloudLinks v-if="romLinks(rom.id).length" :links="romLinks(rom.id)" />
-          </div>
-        </div>
-      </article>
     </template>
 
     <Modal v-if="dialog" :title="dialogTitle" @close="close">

@@ -786,6 +786,15 @@ code {
   margin-top: 28px;
 }
 
+.detail-grid {
+  margin-top: 28px;
+}
+
+.release-empty {
+  margin: 10px 0 0;
+  font-size: 13px;
+}
+
 .release-head {
   display: flex;
   align-items: center;

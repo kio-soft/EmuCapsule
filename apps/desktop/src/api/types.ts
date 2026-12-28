@@ -14,6 +14,7 @@ export interface GameSummary {
 
 export interface GameDetail {
   id: string;
+  catalogKey?: string | null;
   platformId: string;
   title: string;
   sortTitle: string;

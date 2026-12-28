@@ -274,8 +274,9 @@ export class GameController {
     }
   > {
     await this.catalog.sync();
+    const resolvedId = await this.catalog.resolveGameId(id);
     const game = await this.prisma.game.findUnique({
-      where: { id },
+      where: { id: resolvedId },
       include: {
         releases: {
           where: visibleRelease,

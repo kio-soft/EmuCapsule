@@ -397,11 +397,15 @@ watch(
             </div>
             <div class="game-info">
               <strong :title="game.title">{{ game.title }}</strong>
-              <span v-if="game.catalogName" class="muted catalog-name" :title="game.catalogName">
+              <span
+                v-if="game.catalogName && game.releaseCount === 1"
+                class="muted catalog-name"
+                :title="game.catalogName"
+              >
                 {{ game.catalogName }}
               </span>
               <span v-if="!game.catalogName || game.releaseYear !== null || game.releaseCount !== 1" class="muted">
-                <template v-if="game.releaseYear !== null">{{ game.releaseYear }} · </template>{{ game.releaseCount }} 个发行
+                <template v-if="game.releaseYear !== null">{{ game.releaseYear }} · </template>{{ game.releaseCount }} {{ game.catalogName ? "个 ROM 条目" : "个发行" }}
               </span>
               <span v-if="game.hasRom || game.hasCloudLink" class="muted">
                 {{ [game.hasRom ? "已有 ROM" : "", game.hasCloudLink ? "已有网盘" : ""].filter(Boolean).join(" · ") }}
