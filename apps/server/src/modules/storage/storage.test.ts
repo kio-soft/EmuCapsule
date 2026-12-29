@@ -169,6 +169,26 @@ describe("local storage", () => {
       await fs.rm(root, { recursive: true, force: true });
     }
   });
+
+  it("lists ROM files and ignores directories that only keep metadata", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "emucapsule-storage-"));
+    try {
+      const storage = new LocalStorageService(root);
+      const stored = await storage.write(Buffer.from("123456789"), "roms", "game.nes");
+      assert.deepEqual(await storage.listRomFiles(), [stored.storageKey]);
+      await fs.rm(path.join(root, stored.storageKey));
+      assert.equal(await storage.exists(stored.storageKey), false);
+      assert.deepEqual(await storage.listRomFiles(), []);
+      assert.equal(
+        await fs
+          .stat(path.join(root, "roms", stored.md5.slice(0, 2), stored.md5, ROM_MANIFEST))
+          .then((stat) => stat.isFile()),
+        true,
+      );
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("range requests", () => {

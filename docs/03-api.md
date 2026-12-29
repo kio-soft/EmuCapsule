@@ -73,6 +73,7 @@
 | GET | `/api/roms` | 分页检索 | `q`、`platformId`、`sha1`、`crc32`、`gameId`、`releaseId`、`unattached`、`page`、`pageSize` | `id`、`platformId`、`fileName`、`fileNames`、`hasFile`、`size`、`md5`、`sha1`、`crc32` |
 | POST | `/api/roms` | 上传并登记 | `multipart`：`file`、`platformId`，可选 `fileName`、`notes` | Rom，含 `crc32`、`md5`、`sha1`、`storageKey` |
 | POST | `/api/roms/external` | 登记外部 ROM | `platformId`、`fileName`、`provider`、`url`，可选 `password`、`note`、`notes`、`size`、`crc32`、`md5`、`sha1` | Rom，`hasFile` 为 false，并带上新建的单文件 CloudLink |
+| POST | `/api/roms/scan` | 扫描仓库目录 | 无 | `scanned`、`missing`。`missing` 列出登记过仓库文件、但目录中已找不到该文件的 ROM |
 | GET | `/api/roms/:id` | ROM 详情 | — | Rom 字段，加所属 Release 摘要、单文件 CloudLink |
 | PATCH | `/api/roms/:id` | 改显示名或备注 | `fileName`、`notes` | Rom。不接受客户端改校验和 |
 | DELETE | `/api/roms/:id` | 删除记录 | — | 按引用计数决定是否删除字节 |
@@ -88,6 +89,8 @@
 相同 MD5 再次上传时复用字节，响应仍是调用者这次登记的 Rom 记录，并带 `deduplicated: true`，便于界面说明没有存两份文件。MD5 相同但 SHA-1 不同时返回 `409`，错误码 `STORAGE_MD5_CONFLICT`。
 
 `POST /api/roms/external` 不接收文件。它新建一条没有 `storageKey` 的 Rom，并在同一事务里写入一条单文件网盘链接。`size` 省略时记为 `0`。`provider`、`url` 和提取码规则与 cloud-links 相同。这条记录随后可以像已上传的 ROM 一样关联到发行。
+
+`POST /api/roms/scan` 扫描游戏仓库里的 `roms` 目录，对照所有带 `storageKey` 的 Rom。外部 ROM 没有仓库文件，不进入这次扫描。`scanned` 是检查过的记录数。`missing` 中每项包含 `id`、`platformId`、`platformName`、`fileName`、`fileNames`、`size`、`md5`、`sha1`、`crc32`、`storageKey`，以及所属发行摘要：`id`、`gameId`、`gameTitle`、`title`、`region`、`variantType`。扫描只报告结果，不自动删除记录。操作者确认后，仍用 `DELETE /api/roms/:id` 删除所选记录。
 
 ### ROM 下载与断点续传
 

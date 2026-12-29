@@ -732,6 +732,60 @@ export class LocalStorageService extends StorageService {
     return this.exclusive(() => this.existsNow(key));
   }
 
+  listRomFiles(): Promise<string[]> {
+    return this.exclusive(() => this.listRomFilesNow());
+  }
+
+  private async listRomFilesNow(): Promise<string[]> {
+    const keys = new Set<string>();
+    const root = path.join(this.root, "roms");
+    let shards: Dirent[];
+    try {
+      shards = await fs.readdir(root, { withFileTypes: true });
+    } catch (error) {
+      if (errorCode(error) === "ENOENT") return [];
+      throw error;
+    }
+    for (const shard of shards) {
+      if (!shard.isDirectory()) continue;
+      const shardPath = path.join(root, shard.name);
+      let entries: Dirent[];
+      try {
+        entries = await fs.readdir(shardPath, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const entry of entries) {
+        if (entry.isFile()) {
+          const key = `roms/${shard.name}/${entry.name}`;
+          if (isLegacyRomKey(key)) keys.add(key);
+          continue;
+        }
+        if (!entry.isDirectory()) continue;
+        const directoryKey = `roms/${shard.name}/${entry.name}`;
+        let files: Dirent[];
+        try {
+          files = await fs.readdir(path.join(shardPath, entry.name), { withFileTypes: true });
+        } catch {
+          continue;
+        }
+        for (const file of files) {
+          if (!file.isFile()) continue;
+          const key = `${directoryKey}/${file.name}`;
+          if (
+            isMd5RomKey(key) ||
+            (isLegacyRomKey(directoryKey) &&
+              isRomFileName(file.name) &&
+              !(entry.name.length === 40 && file.name.toLowerCase() === ROM_FILE_NAMES))
+          ) {
+            keys.add(key);
+          }
+        }
+      }
+    }
+    return [...keys].sort();
+  }
+
   private async existsNow(key: string): Promise<boolean> {
     try {
       return (await fs.stat(this.resolve(key))).isFile();

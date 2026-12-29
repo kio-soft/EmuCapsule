@@ -52,6 +52,34 @@ export interface RomSummary {
   deduplicated?: boolean;
 }
 
+export interface MissingRomRelease {
+  id: string;
+  gameId: string;
+  gameTitle: string;
+  title: string;
+  region: string;
+  variantType: string;
+}
+
+export interface MissingRom {
+  id: string;
+  platformId: string;
+  platformName: string;
+  fileName: string;
+  fileNames: string[];
+  size: number;
+  md5: string | null;
+  sha1: string | null;
+  crc32: string | null;
+  storageKey: string;
+  releases: MissingRomRelease[];
+}
+
+export interface RomScanResult {
+  scanned: number;
+  missing: MissingRom[];
+}
+
 export interface ReleaseDetail extends Release {
   roms: RomSummary[];
   cloudLinkCount: number;

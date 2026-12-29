@@ -15,6 +15,7 @@ import {
 import { fetchHealth } from "../../api/health";
 import type { ScrapeSource } from "../../api/types";
 import LoginForm from "../../components/LoginForm.vue";
+import MissingRoms from "../../components/MissingRoms.vue";
 import { healthLabel } from "../../health-label";
 import { label, notify, regionLabels, sourceLabels } from "../../labels";
 import { useHealthStore } from "../../stores/health";
@@ -264,6 +265,8 @@ watch(() => session.token, () => {
         <button type="submit" class="primary">保存设置</button>
       </div>
     </form>
+
+    <MissingRoms />
 
     <div class="panel">
       <div class="section-head"><h2>账号</h2></div>

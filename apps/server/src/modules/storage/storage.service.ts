@@ -106,6 +106,8 @@ export abstract class StorageService {
   abstract read(key: string, range?: ByteRange): Promise<Readable>;
   abstract delete(key: string): Promise<void>;
   abstract exists(key: string): Promise<boolean>;
+  /** 扫描游戏仓库里的 ROM 文件，返回当前存在的存储键。只留下元数据、没有 ROM 本体的目录不会列入。 */
+  abstract listRomFiles(): Promise<string[]>;
   abstract size(key: string): Promise<number>;
   abstract check(): Promise<void>;
   /** 当前游戏仓库目录的绝对路径。 */

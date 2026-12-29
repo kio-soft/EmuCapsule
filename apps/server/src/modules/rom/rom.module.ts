@@ -231,6 +231,90 @@ export class RomController {
     return paginated(items, total, page);
   }
 
+  @Post("scan")
+  @HttpCode(200)
+  async scan(): Promise<{
+    scanned: number;
+    missing: Array<{
+      id: string;
+      platformId: string;
+      platformName: string;
+      fileName: string;
+      fileNames: string[];
+      size: number;
+      md5: string | null;
+      sha1: string | null;
+      crc32: string | null;
+      storageKey: string;
+      releases: Array<{
+        id: string;
+        gameId: string;
+        gameTitle: string;
+        title: string;
+        region: string;
+        variantType: string;
+      }>;
+    }>;
+  }> {
+    const present = new Set(await this.storage.listRomFiles());
+    const rows = await this.prisma.rom.findMany({
+      where: { storageKey: { not: null } },
+      orderBy: [{ fileName: "asc" }, { id: "asc" }],
+      include: {
+        platform: { select: { name: true } },
+        releases: {
+          include: {
+            release: {
+              select: {
+                id: true,
+                gameId: true,
+                title: true,
+                region: true,
+                variantType: true,
+                game: { select: { title: true } },
+              },
+            },
+          },
+          orderBy: [{ discNumber: { sort: "asc", nulls: "last" } }, { sortOrder: "asc" }],
+        },
+      },
+    });
+    const names = new Map<string, string[]>();
+    const missing = [];
+    for (const rom of rows) {
+      const storageKey = rom.storageKey!;
+      if (present.has(storageKey) || (await this.storage.exists(storageKey))) continue;
+      let recorded: string[] = [];
+      try {
+        recorded = names.get(storageKey) ?? (await this.storage.readRomFileNames(storageKey));
+        names.set(storageKey, recorded);
+      } catch {
+        recorded = [];
+      }
+      missing.push({
+        id: rom.id,
+        platformId: rom.platformId,
+        platformName: rom.platform.name,
+        fileName: rom.fileName,
+        fileNames: [...new Set([rom.fileName, ...recorded])],
+        size: Number(rom.size),
+        md5: rom.md5,
+        sha1: rom.sha1,
+        crc32: rom.crc32,
+        storageKey,
+        releases: rom.releases.map((link) => ({
+          id: link.release.id,
+          gameId: link.release.gameId,
+          gameTitle: link.release.game.title,
+          title: link.release.title,
+          region: link.release.region,
+          variantType: link.release.variantType,
+        })),
+      });
+    }
+    return { scanned: rows.length, missing };
+  }
+
   @Post()
   @UseInterceptors(UploadInterceptor)
   async create(

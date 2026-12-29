@@ -1172,6 +1172,19 @@ tr.selected td {
   max-width: 820px;
 }
 
+.missing-roms-toolbar {
+  margin: 12px 0 4px;
+}
+
+.missing-rom-head {
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+
+.missing-rom-head strong {
+  min-width: 0;
+}
+
 .settings-sources > div {
   padding: 10px 0;
   border-bottom: 1px solid var(--border);
