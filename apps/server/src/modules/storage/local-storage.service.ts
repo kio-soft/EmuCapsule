@@ -14,6 +14,7 @@ import {
   StorageService,
   type ByteRange,
   type Checksums,
+  type RomPathRecord,
   type StagedObject,
   type StorageInput,
   type StorageNamespace,
@@ -35,6 +36,8 @@ const CRC_TABLE = (() => {
 
 /** 游戏仓库根目录里集中记录 ROM 校验和、文件名和网盘链接的文件。 */
 export const ROM_CATALOG = "roms.json";
+/** 游戏仓库根目录里记录 ROM MD5 与扫描路径对照的文件。 */
+export const ROM_PATHS = "rom-paths.json";
 /** 旧布局：ROM 目录内记录校验和的文件。 */
 export const ROM_MANIFEST = "checksums.json";
 /** 旧布局：ROM 目录内记录对应文件名的文件，每行一个。 */
@@ -55,6 +58,7 @@ interface RomCatalogEntry {
 }
 
 type RomCatalog = Record<string, RomCatalogEntry>;
+type RomPathIndex = Record<string, RomPathRecord[]>;
 
 /** 兼容尚未迁移、仍以原文件名存放的 ROM 存储键。 */
 function isRomFileName(name: string): boolean {
@@ -91,6 +95,7 @@ export class LocalStorageService extends StorageService {
   private temp: string;
   private chain: Promise<void> = Promise.resolve();
   private catalog: RomCatalog | null = null;
+  private pathIndex: RomPathIndex | null = null;
 
   constructor(root: string) {
     super();
@@ -106,6 +111,7 @@ export class LocalStorageService extends StorageService {
     this.root = path.resolve(directory);
     this.temp = path.join(this.root, ".tmp");
     this.catalog = null;
+    this.pathIndex = null;
   }
 
   private exclusive<T>(action: () => Promise<T>): Promise<T> {
@@ -159,6 +165,7 @@ export class LocalStorageService extends StorageService {
     this.root = next;
     this.temp = path.join(this.root, ".tmp");
     this.catalog = null;
+    this.pathIndex = null;
     await this.migrateRomCatalogNow();
   }
 
@@ -366,6 +373,14 @@ export class LocalStorageService extends StorageService {
     return path.join(this.root, ROM_CATALOG);
   }
 
+  private pathIndexFile(): string {
+    return path.join(this.root, ROM_PATHS);
+  }
+
+  private isMd5(value: string): boolean {
+    return /^[a-f0-9]{32}$/.test(value);
+  }
+
   private emptyEntry(md5: string): RomCatalogEntry {
     return { md5, fileNames: [], cloudLinks: [] };
   }
@@ -490,19 +505,55 @@ export class LocalStorageService extends StorageService {
     known: Partial<Checksums> = {},
   ): Promise<void> {
     return this.exclusive(async () => {
-      if (!isMd5RomKey(key) || !(await this.existsNow(key))) return;
-      const file = this.resolve(key);
-      const md5 = this.md5FromKey(key)!;
-      const manifest = await this.readManifest(md5, path.dirname(file));
-      const complete = (value: Partial<Checksums> | null): value is Checksums =>
-        Boolean(value?.crc32 && value.sha1 && value.md5 === md5 && typeof value.size === "number");
-      const value = complete(manifest)
-        ? checksums(manifest)
-        : complete(known)
-          ? checksums(known)
-          : await hashFile(file);
-      await this.syncRomMetadata(md5, fileNames, value);
+      const md5 = this.md5FromKey(key);
+      if (!md5) return;
+      await this.recordRomFileNamesNow(md5, fileNames, known, (await this.existsNow(key)) ? key : null);
     });
+  }
+
+  recordRomCatalogByMd5(md5: string, value: Checksums, fileNames: string[]): Promise<boolean> {
+    return this.exclusive(() => this.recordRomCatalogByMd5Now(md5, value, fileNames));
+  }
+
+  private async recordRomCatalogByMd5Now(
+    md5: string,
+    value: Checksums,
+    fileNames: string[],
+  ): Promise<boolean> {
+    if (!this.isMd5(md5) || value.md5 !== md5) return false;
+    const catalog = await this.loadCatalog();
+    const current = catalog[md5];
+    if (
+      current &&
+      ((typeof current.sha1 === "string" && current.sha1 !== value.sha1) ||
+        (typeof current.size === "number" && current.size !== value.size))
+    ) {
+      return false;
+    }
+    await this.syncRomMetadata(md5, fileNames, checksums(value));
+    return true;
+  }
+
+  private async recordRomFileNamesNow(
+    md5: string,
+    fileNames: string[],
+    known: Partial<Checksums>,
+    key: string | null,
+  ): Promise<void> {
+    const file = key ? this.resolve(key) : null;
+    const manifest = await this.readManifest(md5, file ? path.dirname(file) : undefined);
+    const complete = (value: Partial<Checksums> | null): value is Checksums =>
+      Boolean(value?.crc32 && value.sha1 && value.md5 === md5 && typeof value.size === "number");
+    const knownValue = { ...known, md5: known.md5 ?? md5 };
+    const value = complete(manifest)
+      ? checksums(manifest)
+      : complete(knownValue)
+        ? checksums(knownValue)
+        : file
+          ? await hashFile(file)
+          : null;
+    if (!value) return;
+    await this.syncRomMetadata(md5, fileNames, value);
   }
 
   recordRomCatalog(
@@ -579,9 +630,12 @@ export class LocalStorageService extends StorageService {
   }
 
   readRomFileNames(key: string): Promise<string[]> {
+    return this.readRomFileNamesByMd5(this.md5FromKey(key) ?? "");
+  }
+
+  readRomFileNamesByMd5(md5: string): Promise<string[]> {
     return this.exclusive(async () => {
-      const md5 = this.md5FromKey(key);
-      if (!md5) return [];
+      if (!this.isMd5(md5)) return [];
       const catalog = await this.loadCatalog();
       return [...(catalog[md5]?.fileNames ?? [])];
     });
@@ -613,26 +667,167 @@ export class LocalStorageService extends StorageService {
       let changed = false;
       for (const entry of entries) {
         const md5 = this.md5FromKey(entry.key);
-        if (!md5 || !(await this.existsNow(entry.key))) continue;
-        const current = catalog[md5] ?? this.emptyEntry(md5);
-        const cloudLinks = this.normalizeCloudLinks(entry.links);
-        if (JSON.stringify(current.cloudLinks) === JSON.stringify(cloudLinks) && catalog[md5]) {
-          continue;
-        }
-        catalog[md5] = { ...current, cloudLinks };
-        changed = true;
+        if (!md5) continue;
+        const hasFile = await this.existsNow(entry.key);
+        if (!hasFile && !catalog[md5]) continue;
+        if (this.applyCloudLinks(catalog, md5, entry.links)) changed = true;
       }
       if (changed) await this.saveCatalog(catalog);
     });
   }
 
-  readRomCloudLinks(key: string): Promise<StoredCloudLink[]> {
+  writeRomCloudLinksByMd5(md5: string, links: StoredCloudLink[]): Promise<void> {
     return this.exclusive(async () => {
-      const md5 = this.md5FromKey(key);
-      if (!md5) return [];
+      if (!this.isMd5(md5)) return;
+      const catalog = await this.loadCatalog();
+      if (!catalog[md5]) return;
+      if (this.applyCloudLinks(catalog, md5, links)) await this.saveCatalog(catalog);
+    });
+  }
+
+  private applyCloudLinks(catalog: RomCatalog, md5: string, links: StoredCloudLink[]): boolean {
+    const current = catalog[md5] ?? this.emptyEntry(md5);
+    const cloudLinks = this.normalizeCloudLinks(links);
+    if (JSON.stringify(current.cloudLinks) === JSON.stringify(cloudLinks) && catalog[md5]) {
+      return false;
+    }
+    catalog[md5] = { ...current, cloudLinks };
+    return true;
+  }
+
+  readRomCloudLinks(key: string): Promise<StoredCloudLink[]> {
+    return this.readRomCloudLinksByMd5(this.md5FromKey(key) ?? "");
+  }
+
+  readRomCloudLinksByMd5(md5: string): Promise<StoredCloudLink[]> {
+    return this.exclusive(async () => {
+      if (!this.isMd5(md5)) return [];
       const catalog = await this.loadCatalog();
       return [...(catalog[md5]?.cloudLinks ?? [])];
     });
+  }
+
+  readRomPaths(md5: string): Promise<RomPathRecord[]> {
+    return this.exclusive(async () => {
+      if (!this.isMd5(md5)) return [];
+      const index = await this.loadPathIndex();
+      return (index[md5] ?? []).map((record) => ({ ...record }));
+    });
+  }
+
+  recordRomPaths(entries: Array<{ md5: string; paths: RomPathRecord[] }>): Promise<void> {
+    return this.exclusive(async () => {
+      const index = await this.loadPathIndex();
+      for (const entry of entries) {
+        if (!this.isMd5(entry.md5)) continue;
+        index[entry.md5] = this.mergePathRecords(index[entry.md5] ?? [], entry.paths);
+      }
+      await this.prunePathIndex(index);
+      await this.savePathIndex(index);
+    });
+  }
+
+  pruneRomPaths(): Promise<void> {
+    return this.exclusive(async () => {
+      const index = await this.loadPathIndex();
+      if (await this.prunePathIndex(index)) await this.savePathIndex(index);
+    });
+  }
+
+  private normalizePathRecord(value: unknown): RomPathRecord | null {
+    if (!value || typeof value !== "object") return null;
+    const record = value as Partial<RomPathRecord>;
+    if (typeof record.path !== "string" || typeof record.fileName !== "string") return null;
+    const filePath = record.path.trim();
+    const fileName = record.fileName.replace(/[\r\n]+/g, " ").trim();
+    if (!filePath || !fileName || !path.isAbsolute(filePath)) return null;
+    return record.archive === "zip"
+      ? { path: filePath, fileName, archive: "zip" }
+      : { path: filePath, fileName };
+  }
+
+  private mergePathRecords(current: RomPathRecord[], incoming: RomPathRecord[]): RomPathRecord[] {
+    const merged = new Map<string, RomPathRecord>();
+    for (const raw of [...current, ...incoming]) {
+      const record = this.normalizePathRecord(raw);
+      if (!record) continue;
+      const key = `${record.path}\0${record.fileName}`;
+      const existing = merged.get(key);
+      if (!existing) {
+        merged.set(key, record);
+        continue;
+      }
+      if (record.archive === "zip") existing.archive = "zip";
+    }
+    return [...merged.values()].sort(
+      (a, b) => a.path.localeCompare(b.path) || a.fileName.localeCompare(b.fileName),
+    );
+  }
+
+  private async loadPathIndex(): Promise<RomPathIndex> {
+    if (this.pathIndex) return this.pathIndex;
+    try {
+      const parsed: unknown = JSON.parse(await fs.readFile(this.pathIndexFile(), "utf8"));
+      const index: RomPathIndex = {};
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        for (const [md5, value] of Object.entries(parsed as Record<string, unknown>)) {
+          if (!this.isMd5(md5) || !Array.isArray(value)) continue;
+          index[md5] = this.mergePathRecords([], value as RomPathRecord[]);
+        }
+      }
+      this.pathIndex = index;
+      return index;
+    } catch (error) {
+      if (errorCode(error) === "ENOENT") {
+        this.pathIndex = {};
+        return this.pathIndex;
+      }
+      throw error;
+    }
+  }
+
+  private async savePathIndex(index: RomPathIndex): Promise<void> {
+    const ordered: RomPathIndex = {};
+    for (const md5 of Object.keys(index).sort()) {
+      const records = this.mergePathRecords([], index[md5] ?? []);
+      if (records.length === 0) continue;
+      ordered[md5] = records;
+    }
+    await fs.mkdir(this.root, { recursive: true });
+    await fs.mkdir(this.temp, { recursive: true });
+    const temp = path.join(this.temp, randomUUID());
+    try {
+      await fs.writeFile(temp, `${JSON.stringify(ordered, null, 2)}\n`, { flag: "wx" });
+      await replaceFile(temp, this.pathIndexFile());
+      this.pathIndex = ordered;
+    } finally {
+      await fs.rm(temp, { force: true });
+    }
+  }
+
+  private async prunePathIndex(index: RomPathIndex): Promise<boolean> {
+    let changed = false;
+    for (const md5 of Object.keys(index)) {
+      const current = index[md5] ?? [];
+      const kept: RomPathRecord[] = [];
+      for (const record of current) {
+        if (await this.scannedFileExists(record.path)) kept.push(record);
+      }
+      if (kept.length !== current.length) changed = true;
+      if (kept.length === 0) delete index[md5];
+      else index[md5] = kept;
+    }
+    return changed;
+  }
+
+  private async scannedFileExists(filePath: string): Promise<boolean> {
+    try {
+      return (await fs.stat(filePath)).isFile();
+    } catch (error) {
+      const code = errorCode(error);
+      if (code === "ENOENT" || code === "ENOTDIR") return false;
+      throw error;
+    }
   }
 
   migrateRomCatalog(): Promise<number> {

@@ -12,7 +12,9 @@ import {
   ROM_CLOUD_LINKS,
   ROM_FILE_NAMES,
   ROM_MANIFEST,
+  ROM_PATHS,
 } from "./local-storage.service";
+import { romStorageKey } from "./storage.service";
 
 async function readCatalog(root: string): Promise<Record<string, {
   crc32: string;
@@ -228,6 +230,111 @@ describe("local storage", () => {
       assert.equal(catalog[stored.md5]?.md5, stored.md5);
     } finally {
       await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("records scanned ROM paths and updates roms.json by MD5 without a warehouse copy", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "emucapsule-storage-"));
+    const scan = await fs.mkdtemp(path.join(os.tmpdir(), "emucapsule-scan-"));
+    try {
+      const storage = new LocalStorageService(root);
+      const stored = await storage.write(Buffer.from("123456789"), "roms", "game.nes");
+      const loose = path.join(scan, "mario.nes");
+      const archive = path.join(scan, "mario.zip");
+      const gone = path.join(scan, "gone.nes");
+      await fs.writeFile(loose, "123456789");
+      await fs.writeFile(archive, "zip-bytes");
+      await fs.writeFile(gone, "123456789");
+
+      await storage.recordRomPaths([
+        {
+          md5: stored.md5,
+          paths: [
+            { path: archive, fileName: "mario.nes", archive: "zip" },
+            { path: loose, fileName: "mario.nes" },
+            { path: loose, fileName: "mario.nes" },
+            { path: gone, fileName: "gone.nes" },
+          ],
+        },
+      ]);
+      const indexFile = path.join(root, ROM_PATHS);
+      const byPath = (
+        a: { path: string; fileName: string },
+        b: { path: string; fileName: string },
+      ) => a.path.localeCompare(b.path) || a.fileName.localeCompare(b.fileName);
+      const index = JSON.parse(await fs.readFile(indexFile, "utf8")) as Record<string, unknown>;
+      assert.deepEqual(
+        index[stored.md5],
+        [
+          { path: gone, fileName: "gone.nes" },
+          { path: loose, fileName: "mario.nes" },
+          { path: archive, fileName: "mario.nes", archive: "zip" },
+        ].sort(byPath),
+      );
+      assert.equal((await collect(await storage.read(stored.storageKey))).toString(), "123456789");
+
+      await fs.rm(gone);
+      await storage.recordRomPaths([{ md5: stored.md5, paths: [{ path: loose, fileName: "mario.nes" }] }]);
+      assert.deepEqual(
+        await storage.readRomPaths(stored.md5),
+        [
+          { path: loose, fileName: "mario.nes" },
+          { path: archive, fileName: "mario.nes", archive: "zip" },
+        ].sort(byPath),
+      );
+
+      const scannedMd5 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+      const checksums = {
+        size: 9,
+        crc32: "cbf43926",
+        md5: scannedMd5,
+        sha1: "f7c3bc1d808e04732adf679965ccc34ca7ae3441",
+      };
+      assert.equal(await storage.recordRomCatalogByMd5(scannedMd5, checksums, ["mario.nes"]), true);
+      assert.equal(await fs.stat(path.join(root, "roms", "aa", scannedMd5)).catch(() => null), null);
+      let catalog = await readCatalog(root);
+      assert.deepEqual(catalog[scannedMd5], {
+        crc32: checksums.crc32,
+        md5: scannedMd5,
+        sha1: checksums.sha1,
+        size: 9,
+        fileNames: ["mario.nes"],
+        cloudLinks: [],
+      });
+      assert.equal(
+        await storage.recordRomCatalogByMd5(scannedMd5, { ...checksums, sha1: "0".repeat(40) }, ["other.nes"]),
+        false,
+      );
+      catalog = await readCatalog(root);
+      assert.deepEqual(catalog[scannedMd5]?.fileNames, ["mario.nes"]);
+
+      const scannedKey = romStorageKey(scannedMd5, "mario.nes");
+      await storage.recordRomFileNames(scannedKey, ["mario.nes", "other.nes"], checksums);
+      assert.deepEqual(await storage.readRomFileNamesByMd5(scannedMd5), ["mario.nes", "other.nes"]);
+      const cloudLinks = [
+        {
+          provider: "ctfile",
+          url: "https://url01.ctfile.com/f/scanned",
+          password: null,
+          isPrimary: true,
+          note: null,
+        },
+      ];
+      await storage.writeRomCloudLinks(scannedKey, cloudLinks);
+      assert.deepEqual(await storage.readRomCloudLinksByMd5(scannedMd5), cloudLinks);
+      await storage.writeRomCloudLinksByMd5(scannedMd5, cloudLinks);
+      catalog = await readCatalog(root);
+      assert.deepEqual(catalog[scannedMd5]?.cloudLinks, cloudLinks);
+
+      const next = await fs.mkdtemp(path.join(os.tmpdir(), "emucapsule-library-"));
+      await fs.rm(next, { recursive: true, force: true });
+      await storage.relocateLibrary(next);
+      assert.equal(await fs.readFile(path.join(next, ROM_PATHS), "utf8").then((text) => text.includes(loose)), true);
+      await storage.relocateLibrary(root);
+      await fs.rm(next, { recursive: true, force: true });
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+      await fs.rm(scan, { recursive: true, force: true });
     }
   });
 });

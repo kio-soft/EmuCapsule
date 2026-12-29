@@ -34,6 +34,13 @@ export interface StoredCloudLink {
   note: string | null;
 }
 
+/** `rom-paths.json` 里一条扫描到的 ROM 路径。zip 内文件的 `path` 指向压缩包。 */
+export interface RomPathRecord {
+  path: string;
+  fileName: string;
+  archive?: "zip";
+}
+
 export type StorageInput = Buffer | Readable;
 
 export function isLegacyRomKey(key: string): boolean {
@@ -90,7 +97,7 @@ export abstract class StorageService {
   ): Promise<string | null>;
   /** 把各 ROM 目录里旧的校验清单、文件名和网盘链接合并到仓库根目录的 `roms.json`。 */
   abstract migrateRomCatalog(): Promise<number>;
-  /** 把尚未记录的文件名追加到仓库目录的 ROM 清单，并确保校验信息完整。 */
+  /** 把尚未记录的文件名追加到仓库目录的 ROM 清单，并确保校验信息完整。没有仓库副本时按 MD5 更新已有条目，或在校验和齐全时追加条目。 */
   abstract recordRomFileNames(
     key: string,
     fileNames: string[],
@@ -100,18 +107,44 @@ export abstract class StorageService {
   abstract recordRomCatalog(
     entries: Array<{ key: string; fileNames: string[]; known?: Partial<Checksums> }>,
   ): Promise<void>;
+  /**
+   * 按 MD5 追加或更新 `roms.json`。不要求仓库里已有 ROM 文件。
+   * MD5 已存在且 SHA-1 或大小不同时不改目录，返回 false。
+   */
+  abstract recordRomCatalogByMd5(
+    md5: string,
+    checksums: Checksums,
+    fileNames: string[],
+  ): Promise<boolean>;
   /** 读取 ROM 目录中记录过的全部文件名。 */
   abstract readRomFileNames(key: string): Promise<string[]>;
+  /** 按 MD5 读取 `roms.json` 中记录过的文件名。没有条目时返回空列表。 */
+  abstract readRomFileNamesByMd5(md5: string): Promise<string[]>;
   /** 从 ROM 目录的文件名列表中移除一个文件名。 */
   abstract removeRomFileName(key: string, fileName: string): Promise<void>;
-  /** 把该 ROM 文件对应的网盘链接写入仓库清单。 */
+  /** 把该 ROM 对应的网盘链接写入仓库清单。已有目录条目时不要求仓库副本。 */
   abstract writeRomCloudLinks(key: string, links: StoredCloudLink[]): Promise<void>;
   /** 一次写入多份 ROM 的网盘链接。 */
   abstract writeRomCloudLinkCatalog(
     entries: Array<{ key: string; links: StoredCloudLink[] }>,
   ): Promise<void>;
-  /** 读取 ROM 目录中保存的网盘链接。文件不存在时返回空列表。 */
+  /** 按 MD5 写入网盘链接。目录中还没有该 MD5 时不写。 */
+  abstract writeRomCloudLinksByMd5(md5: string, links: StoredCloudLink[]): Promise<void>;
+  /** 读取 ROM 目录中保存的网盘链接。没有条目时返回空列表。 */
   abstract readRomCloudLinks(key: string): Promise<StoredCloudLink[]>;
+  /** 按 MD5 读取 `roms.json` 中保存的网盘链接。没有条目时返回空列表。 */
+  abstract readRomCloudLinksByMd5(md5: string): Promise<StoredCloudLink[]>;
+  /** 读取某个 MD5 在 `rom-paths.json` 中记录的扫描路径。没有记录时返回空列表。 */
+  abstract readRomPaths(md5: string): Promise<RomPathRecord[]>;
+  /**
+   * 把扫描到的路径并入 `rom-paths.json`。
+   * 同一 MD5 下去重相同的 path 与 fileName；写入后去掉已经找不到文件的路径。
+   */
+  abstract recordRomPaths(
+    entries: Array<{ md5: string; paths: RomPathRecord[] }>,
+  ): Promise<void>;
+  /** 去掉路径索引里已经找不到文件的路径。仍存在的路径保留。 */
+  abstract pruneRomPaths(): Promise<void>;
   abstract writeAt(key: string, input: StorageInput): Promise<Checksums>;
   abstract read(key: string, range?: ByteRange): Promise<Readable>;
   abstract delete(key: string): Promise<void>;
