@@ -4,6 +4,7 @@ import { isRegion, type Paginated, type Region } from "@emucapsule/shared";
 export interface ClientSettings {
   serverUrl: string;
   downloadDir: string;
+  downloadTempDir: string;
   concurrency: number;
   preferredRegion: Region;
 }
@@ -54,6 +55,7 @@ export const settings = reactive<ClientSettings>({
       ? saved.serverUrl
       : defaultServer(),
   downloadDir: typeof saved.downloadDir === "string" ? saved.downloadDir : "",
+  downloadTempDir: typeof saved.downloadTempDir === "string" ? saved.downloadTempDir : "",
   concurrency:
     typeof saved.concurrency === "number" &&
     Number.isInteger(saved.concurrency) &&
@@ -98,7 +100,15 @@ export function saveSettings(next: ClientSettings): void {
     ...next,
     serverUrl,
     downloadDir: next.downloadDir.trim(),
+    downloadTempDir: next.downloadTempDir.trim(),
   };
+  if (
+    value.downloadTempDir &&
+    !value.downloadTempDir.startsWith("browser:") &&
+    !/^(?:[a-zA-Z]:[\\/]|\\\\|\/)/.test(value.downloadTempDir)
+  ) {
+    throw new Error("下载临时目录必须是绝对路径");
+  }
   localStorage.setItem(SETTINGS_KEY, JSON.stringify(value));
   const changed = serverUrl !== settings.serverUrl;
   Object.assign(settings, value);
@@ -243,6 +253,46 @@ export async function logout(): Promise<void> {
   } finally {
     clearSession();
   }
+}
+
+export async function downloadRequest(
+  serverUrl: string,
+  method: "GET" | "POST",
+  path: string,
+  options: {
+    body?: unknown;
+    headers?: Record<string, string>;
+    signal?: AbortSignal;
+  } = {},
+): Promise<Response> {
+  if (serverUrl !== settings.serverUrl) {
+    throw new ApiError("服务端地址已更改", 0, "SERVER_CHANGED");
+  }
+  const token = session.token;
+  if (!token) throw new ApiError("请先登录", 401, "AUTH_REQUIRED");
+  const headers: Record<string, string> = {
+    ...options.headers,
+    Authorization: `Bearer ${token}`,
+  };
+  if (options.body !== undefined) headers["Content-Type"] = "application/json";
+  let response: Response;
+  try {
+    response = await fetch(`${serverUrl}/api${path}`, {
+      method,
+      headers,
+      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+      signal: options.signal,
+      cache: "no-store",
+    });
+  } catch (error) {
+    if (options.signal?.aborted) throw error;
+    throw new ApiError("网络中断：无法连接服务端", 0);
+  }
+  if (!response.ok && response.status !== 416) {
+    if (response.status === 401 && token === session.token) clearSession();
+    throw await responseError(response);
+  }
+  return response;
 }
 
 export function enc(value: string): string {

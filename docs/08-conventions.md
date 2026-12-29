@@ -101,6 +101,7 @@
 | --- | --- | --- |
 | `apps/server/src/modules/game` 等 | 该资源的 HTTP、校验和数据库访问 | 界面组件、别的资源的表 |
 | `apps/server/src/modules/storage` | 字节的读写与校验和 | 游戏字段的业务判断 |
+| `apps/server/src/modules/settings` | 游戏仓库目录的读取、迁移和保存 | 下载队列的本机目录 |
 | `apps/server/src/modules/scrape` | 任务、映射、适配器调度 | 某个来源的私有 HTTP 细节可以放在该模块的适配器目录，但不泄漏到来源之外 |
 | `apps/desktop/src/views` | 页面 | 直接拼数据库 |
 | `apps/desktop/src/api` | 请求 `/api` 的函数 | 刮削映射规则 |

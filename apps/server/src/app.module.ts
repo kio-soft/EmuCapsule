@@ -11,6 +11,7 @@ import { PlatformModule } from "./modules/platform/platform.module";
 import { ReleaseModule } from "./modules/release/release.module";
 import { RomModule } from "./modules/rom/rom.module";
 import { ScrapeModule } from "./modules/scrape/scrape.module";
+import { SettingsModule } from "./modules/settings/settings.module";
 import { StorageModule } from "./modules/storage/storage.module";
 import { SystemModule } from "./modules/system/system.module";
 import { PrismaModule } from "./prisma/prisma.module";
@@ -31,6 +32,7 @@ import { PrismaModule } from "./prisma/prisma.module";
     MediaModule,
     CloudLinkModule,
     ScrapeModule,
+    SettingsModule,
     DownloadModule,
   ],
 })

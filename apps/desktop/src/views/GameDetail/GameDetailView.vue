@@ -15,12 +15,15 @@ import AuthMedia from "../../components/AuthMedia.vue";
 import CloudLinks from "../../components/CloudLinks.vue";
 import MediaCarousel from "../../components/MediaCarousel.vue";
 import Modal from "../../components/Modal.vue";
+import RomFileNames from "../../components/RomFileNames.vue";
 import { available, gameCover, releaseMedia } from "../../covers";
-import { downloadRom } from "../../downloads";
+import { downloadReleaseLink, downloadRom } from "../../downloads";
+import { useDownloadsStore } from "../../stores/downloads";
+import { downloadStatusLabels } from "../../download/labels";
 import {
   fieldLabels,
   formatDate,
-  formatSize,
+  formatRomSize,
   label,
   mediaLabels,
   mediaStatusLabels,
@@ -155,12 +158,30 @@ function back(): void {
   else void router.push("/");
 }
 
-async function download(rom: RomSummary): Promise<void> {
-  if (downloading.value.has(rom.id)) return;
+const downloads = useDownloadsStore();
+
+function downloadRecord(romId: string) {
+  return downloads.tasks.find((task) => task.kind === "rom" && task.romId === romId);
+}
+
+async function download(rom: RomSummary, release?: ReleaseDetail): Promise<void> {
+  if (downloading.value.has(rom.id) || !game.value) return;
+  const source = release ?? releases.value.find((item) => item.roms.some((r) => r.id === rom.id));
   downloading.value.add(rom.id);
   try {
-    await downloadRom(rom.id);
-    notify(`已开始下载 ${rom.fileName}`);
+    const added = await downloadRom({
+      romId: rom.id,
+      fileName: rom.fileName,
+      size: rom.size,
+      sha1: rom.sha1,
+      crc32: rom.crc32 ?? null,
+      gameId: game.value.id,
+      platformId: game.value.platformId,
+      gameTitle: game.value.title,
+      releaseId: source?.id ?? null,
+      releaseTitle: source?.title ?? "",
+    });
+    notify(added ? `已加入下载队列：${rom.fileName}` : `${rom.fileName} 已在下载队列中`);
   } catch (caught) {
     notify(errorMessage(caught), "error");
   } finally {
@@ -168,7 +189,30 @@ async function download(rom: RomSummary): Promise<void> {
   }
 }
 
-const dialog = ref<"edit" | "release" | "attach" | "link" | null>(null);
+async function downloadRelease(release: ReleaseDetail): Promise<void> {
+  for (const rom of release.roms) {
+    if (rom.hasFile !== false) await download(rom, release);
+  }
+}
+
+async function acquireLink(release: ReleaseDetail): Promise<void> {
+  if (!game.value) return;
+  try {
+    const added = await downloadReleaseLink({
+      releaseId: release.id,
+      releaseTitle: release.title,
+      gameId: game.value.id,
+      gameTitle: game.value.title,
+    });
+    notify(added ? "已将整包链接加入下载队列" : "这个整包链接已在下载队列中");
+  } catch (caught) {
+    notify(errorMessage(caught), "error");
+  }
+}
+
+const dialog = ref<"edit" | "release" | "attach" | "link" | "delete-game" | "delete-rom" | null>(
+  null,
+);
 const saving = ref(false);
 const formError = ref("");
 const edit = ref({
@@ -366,8 +410,103 @@ async function uploadMedia(event: Event): Promise<void> {
   }
 }
 
+const deleteGameRoms = ref(true);
+const gameRomCount = computed(
+  () => new Set(releases.value.flatMap((release) => release.roms.map((rom) => rom.id))).size,
+);
+
+function openDeleteGame(): void {
+  deleteGameRoms.value = true;
+  formError.value = "";
+  dialog.value = "delete-game";
+}
+
+async function deleteGame(): Promise<void> {
+  if (!game.value || saving.value) return;
+  const current = game.value;
+  saving.value = true;
+  formError.value = "";
+  try {
+    await api("DELETE", `/games/${enc(current.id)}`, {
+      params: { cascade: true, deleteRoms: deleteGameRoms.value && gameRomCount.value > 0 },
+    });
+    dialog.value = null;
+    notify(`已删除游戏：${current.title}`);
+    await router.replace("/");
+  } catch (caught) {
+    formError.value = errorMessage(caught);
+  } finally {
+    saving.value = false;
+  }
+}
+
+interface RomRelease {
+  id: string;
+  gameId: string;
+  title: string;
+  region: string;
+}
+
+const romToDelete = ref<RomSummary | null>(null);
+const romSourceRelease = ref<ReleaseDetail | null>(null);
+const romReleases = ref<RomRelease[] | null>(null);
+const returnToAttach = ref(false);
+const romDuplicates = ref(0);
+
+async function openDeleteRom(rom: RomSummary, release: ReleaseDetail | null): Promise<void> {
+  romToDelete.value = rom;
+  romSourceRelease.value = release;
+  romReleases.value = null;
+  romDuplicates.value = 0;
+  returnToAttach.value = release === null;
+  formError.value = "";
+  dialog.value = "delete-rom";
+  try {
+    const [detail, same] = await Promise.all([
+      get<{ releases: RomRelease[] }>(`/roms/${enc(rom.id)}`),
+      rom.sha1 ? getAll<RomSummary>("/roms", { sha1: rom.sha1 }) : Promise.resolve([]),
+    ]);
+    if (dialog.value === "delete-rom" && romToDelete.value?.id === rom.id) {
+      romReleases.value = detail.releases;
+      romDuplicates.value = same.filter((item) => item.id !== rom.id).length;
+    }
+  } catch (caught) {
+    if (dialog.value === "delete-rom" && romToDelete.value?.id === rom.id) {
+      formError.value = errorMessage(caught);
+    }
+  }
+}
+
+function openDeleteSelectedRom(): void {
+  const rom = romOptions.value.find((item) => item.id === selectedRom.value);
+  if (rom) void openDeleteRom(rom, null);
+}
+
+async function deleteRom(): Promise<void> {
+  const rom = romToDelete.value;
+  if (!rom || saving.value) return;
+  const backToAttach = returnToAttach.value;
+  await perform(async () => {
+    await api("DELETE", `/roms/${enc(rom.id)}`);
+  }, `已删除 ROM：${rom.fileName}`);
+  if (backToAttach && dialog.value === null) {
+    dialog.value = "attach";
+    await searchRoms();
+  }
+}
+
+function detachRom(): Promise<void> {
+  const rom = romToDelete.value!;
+  const release = romSourceRelease.value!;
+  return perform(async () => {
+    await api("DELETE", `/releases/${enc(release.id)}/roms/${enc(rom.id)}`);
+  }, `已解除关联：${rom.fileName}`);
+}
+
 function close(): void {
-  if (!saving.value) dialog.value = null;
+  if (saving.value) return;
+  dialog.value = dialog.value === "delete-rom" && returnToAttach.value ? "attach" : null;
+  formError.value = "";
 }
 
 const dialogTitle = computed(() => {
@@ -380,6 +519,10 @@ const dialogTitle = computed(() => {
       return "添加 ROM";
     case "link":
       return "添加网盘链接";
+    case "delete-game":
+      return "删除游戏";
+    case "delete-rom":
+      return "删除 ROM";
     default:
       return "";
   }
@@ -441,6 +584,7 @@ const dialogTitle = computed(() => {
               刮削补缺
             </RouterLink>
             <button type="button" class="ghost" :disabled="loading" @click="load">刷新</button>
+            <button type="button" class="danger-button" @click="openDeleteGame">删除游戏</button>
           </div>
         </div>
       </div>
@@ -521,6 +665,22 @@ const dialogTitle = computed(() => {
             </p>
           </div>
           <div class="row">
+            <button
+              v-if="releaseLinks(release.id).length"
+              type="button"
+              class="small"
+              @click="acquireLink(release)"
+            >
+              取得整包链接
+            </button>
+            <button
+              v-if="release.roms.filter((rom) => rom.hasFile !== false).length > 1"
+              type="button"
+              class="small"
+              @click="downloadRelease(release)"
+            >
+              下载全部 ROM
+            </button>
             <button type="button" class="small" @click="openLink('release', release.id, release.title)">
               添加整包链接
             </button>
@@ -538,28 +698,46 @@ const dialogTitle = computed(() => {
           <h4>ROM 文件（{{ release.roms.length }}）</h4>
           <p v-if="!release.roms.length" class="muted">这个发行还没有关联 ROM</p>
           <div v-for="rom in release.roms" :key="rom.id" class="rom">
-            <div class="rom-head">
-              <div class="grow">
-                <div class="row">
-                  <span v-if="rom.discNumber" class="badge accent">第 {{ rom.discNumber }} 碟</span>
-                  <strong class="break">{{ rom.fileName }}</strong>
-                </div>
-                <p class="muted small-text">
-                  {{ formatSize(rom.size) }}
-                  <template v-if="rom.sha1"> · <span :title="rom.sha1">SHA-1 {{ rom.sha1.slice(0, 12) }}</span></template>
-                </p>
-              </div>
+            <div class="rom-names-row">
+              <span v-if="rom.discNumber" class="badge accent">第 {{ rom.discNumber }} 碟</span>
+              <RomFileNames
+                :rom-id="rom.id"
+                :file-names="rom.fileNames?.length ? rom.fileNames : [rom.fileName]"
+                :can-add="rom.hasFile !== false"
+                @changed="load"
+              />
+            </div>
+            <div class="rom-meta">
+              <p class="muted small-text">
+                {{ formatRomSize(rom) }}
+                <template v-if="rom.md5"> · <span class="break">MD5 {{ rom.md5 }}</span></template>
+              </p>
               <div class="row">
                 <button type="button" class="small ghost" @click="openLink('rom', rom.id, rom.fileName)">
                   添加链接
                 </button>
                 <button
                   type="button"
+                  class="small ghost danger-button"
+                  :aria-label="`删除 ROM ${rom.fileName}`"
+                  @click="openDeleteRom(rom, release)"
+                >
+                  删除
+                </button>
+                <RouterLink
+                  v-if="downloadRecord(rom.id)"
+                  to="/downloads"
+                  class="badge"
+                >
+                  {{ downloadStatusLabels[downloadRecord(rom.id)!.status] }}
+                </RouterLink>
+                <button
+                  type="button"
                   class="small primary"
                   :disabled="rom.hasFile === false || downloading.has(rom.id)"
-                  @click="download(rom)"
+                  @click="download(rom, release)"
                 >
-                  {{ rom.hasFile === false ? "无本地文件" : downloading.has(rom.id) ? "正在下载…" : "下载" }}
+                  {{ rom.hasFile === false ? "无本地文件" : downloading.has(rom.id) ? "正在加入…" : "下载" }}
                 </button>
               </div>
             </div>
@@ -637,10 +815,20 @@ const dialogTitle = computed(() => {
             <select v-model="selectedRom">
               <option value="">请选择 ROM</option>
               <option v-for="r in romOptions" :key="r.id" :value="r.id">
-                {{ r.fileName }}（{{ formatSize(r.size) }}）
+                {{ r.fileName }}（{{ formatRomSize(r) }}）
               </option>
             </select>
           </label>
+          <div v-if="selectedRom">
+            <button
+              type="button"
+              class="small danger-button"
+              :disabled="saving"
+              @click="openDeleteSelectedRom"
+            >
+              删除所选 ROM
+            </button>
+          </div>
         </template>
         <label v-else>
           ROM 文件
@@ -678,6 +866,65 @@ const dialogTitle = computed(() => {
         <div class="form-actions">
           <button type="button" :disabled="saving" @click="close">取消</button>
           <button type="submit" class="primary" :disabled="saving">添加</button>
+        </div>
+      </form>
+
+      <form v-else-if="dialog === 'delete-game'" class="form" @submit.prevent="deleteGame">
+        <p class="break">
+          确定删除「{{ game?.title }}」吗？{{
+            releases.length
+              ? `它的 ${releases.length} 个发行、媒体和整包网盘链接会一并删除，`
+              : "它的媒体会一并删除，"
+          }}此操作无法撤销。
+        </p>
+        <template v-if="gameRomCount">
+          <label class="check">
+            <input v-model="deleteGameRoms" type="checkbox" :disabled="saving" />
+            同时删除关联的 ROM（共 {{ gameRomCount }} 个）
+          </label>
+          <p class="muted small-text">
+            {{
+              deleteGameRoms
+                ? "仍被其他游戏使用的 ROM 会保留，未关联的相同内容重复记录会一并删除。"
+                : "ROM 会保留在仓库主页的「未关联的 ROM」中，之后可以重新关联到其他发行。"
+            }}
+          </p>
+        </template>
+        <p v-if="formError" class="alert error">{{ formError }}</p>
+        <div class="form-actions">
+          <button type="button" :disabled="saving" @click="close">取消</button>
+          <button type="submit" class="danger-button" :disabled="saving">
+            {{ saving ? "正在删除…" : "确认删除" }}
+          </button>
+        </div>
+      </form>
+
+      <form v-else-if="dialog === 'delete-rom'" class="form" @submit.prevent="deleteRom">
+        <p class="break">
+          确定删除「{{ romToDelete?.fileName }}」吗？这个 ROM 及其媒体、网盘链接会从仓库中删除，此操作无法撤销。
+        </p>
+        <p v-if="!romReleases && !formError" class="muted">正在检查关联的发行…</p>
+        <template v-else-if="romReleases?.length">
+          <p class="muted small-text">以下 {{ romReleases.length }} 个发行将失去这个 ROM：</p>
+          <ul class="delete-list">
+            <li v-for="item in romReleases" :key="item.id" class="break">
+              {{ item.title }}（{{ label(regionLabels, item.region) }}）
+              <span v-if="item.gameId !== game?.id" class="badge warning">其他游戏</span>
+            </li>
+          </ul>
+        </template>
+        <p v-if="romDuplicates" class="muted small-text">
+          仓库中还有 {{ romDuplicates }} 条内容相同的 ROM 记录。其中未关联发行、媒体和网盘链接的重复记录会一并删除；其余记录会保留，文件也会继续保存。
+        </p>
+        <p v-if="formError" class="alert error">{{ formError }}</p>
+        <div class="form-actions">
+          <button type="button" :disabled="saving" @click="close">取消</button>
+          <button v-if="romSourceRelease" type="button" :disabled="saving" @click="detachRom">
+            仅解除关联
+          </button>
+          <button type="submit" class="danger-button" :disabled="saving || !romReleases">
+            {{ saving ? "正在处理…" : "确认删除" }}
+          </button>
         </div>
       </form>
     </Modal>

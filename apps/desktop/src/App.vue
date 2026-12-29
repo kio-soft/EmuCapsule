@@ -5,8 +5,11 @@ import { session, settings } from "./api/client";
 import LoginForm from "./components/LoginForm.vue";
 import { toasts } from "./labels";
 import { useHealthStore } from "./stores/health";
+import { useDownloadsStore } from "./stores/downloads";
 
 const health = useHealthStore();
+const downloads = useDownloadsStore();
+downloads.start();
 const route = useRoute();
 const router = useRouter();
 
@@ -73,6 +76,7 @@ function loggedIn(): void {
         <RouterLink to="/downloads" :class="{ current: route.path === '/downloads' }">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m-4-4 4 4 4-4M5 19h14" /></svg>
           下载
+          <span v-if="downloads.activeCount" class="badge accent">{{ downloads.activeCount }}</span>
         </RouterLink>
         <RouterLink to="/settings" :class="{ current: route.path === '/settings' }">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10M14 4v6M6 14v6" /></svg>

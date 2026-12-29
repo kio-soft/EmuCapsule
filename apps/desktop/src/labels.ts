@@ -114,6 +114,7 @@ export function label(map: Record<string, string>, value: string | null | undefi
 export function formatSize(size: number | null | undefined): string {
   if (size === null || size === undefined) return "未知大小";
   if (size < 1024) return `${size} 字节`;
+
   const units = ["KB", "MB", "GB", "TB"];
   let value = size / 1024;
   let index = 0;
@@ -122,6 +123,11 @@ export function formatSize(size: number | null | undefined): string {
     index++;
   }
   return `${value.toFixed(value >= 100 ? 0 : 1)} ${units[index]}`;
+}
+
+export function formatRomSize(rom: { size: number; hasFile?: boolean }): string {
+  if (rom.hasFile === false && rom.size === 0) return "未知大小";
+  return formatSize(rom.size);
 }
 
 export function formatDate(value: string | null | undefined): string {

@@ -849,6 +849,10 @@ code {
   flex: 1 1 240px;
 }
 
+.unattached-roms {
+  margin-top: 24px;
+}
+
 .rom {
   padding: 12px;
   border: 1px solid var(--border);
@@ -866,6 +870,83 @@ code {
 
 .rom-head p {
   margin: 4px 0 0;
+}
+
+.rom-names-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.rom-names-row > .badge {
+  flex: none;
+}
+
+.rom-file-names {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+  min-width: 0;
+}
+
+.rom-file-name {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  max-width: 100%;
+}
+
+.rom-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-top: 6px;
+}
+
+.rom-meta > p {
+  margin: 0;
+}
+
+.rom-meta > .row {
+  margin-left: auto;
+}
+
+button.file-name-remove {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1;
+}
+
+button.file-name-remove:hover,
+button.file-name-remove:focus-visible {
+  color: var(--danger);
+}
+
+button.file-name-add {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-style: dashed;
+  background: transparent;
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1;
+}
+
+button.file-name-add:hover,
+button.file-name-add:focus-visible {
+  color: var(--text);
 }
 
 .rom .cloud-links {
@@ -952,9 +1033,17 @@ code {
 
 .form-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 10px;
   margin-top: 4px;
+}
+
+.delete-list {
+  margin: 0;
+  padding-left: 20px;
+  max-height: 180px;
+  overflow-y: auto;
 }
 
 .table-wrap {
@@ -1222,3 +1311,6 @@ tr.selected td {
     gap: 2px;
   }
 }
+
+.form-field { display: flex; flex-direction: column; gap: 6px; color: #cdd4e1; }
+.form-field p { margin: 0; }

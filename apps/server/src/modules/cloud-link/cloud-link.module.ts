@@ -19,7 +19,6 @@ import {
 } from "@emucapsule/shared";
 import type { CloudLink, Prisma } from "@prisma/client";
 import type { Response } from "express";
-import { z } from "zod";
 import { ApiError, notFound } from "../../common/errors";
 import {
   contains,
@@ -33,89 +32,28 @@ import {
   vocabulary,
   type Query as QueryParams,
 } from "../../common/validation";
-import { PrismaService, type Tx } from "../../prisma/prisma.service";
+import { PrismaService } from "../../prisma/prisma.service";
+import {
+  cloudLinkCreateSchema,
+  createOwnedCloudLink,
+  normalizeUrl,
+  ownerWhere,
+  requireOwner,
+  type CloudLinkCreateInput,
+} from "./cloud-link.create";
 
 const provider = vocabulary("provider", CLOUD_PROVIDERS, "PROVIDER_UNKNOWN");
 
-const url = z
-  .string()
-  .trim()
-  .min(1)
-  .max(4096)
-  .transform((value) => {
-    let parsed: URL;
-    try {
-      parsed = new URL(value);
-    } catch {
-      throw new ApiError(422, "URL_INVALID", "网盘地址不是有效的 URL", {
-        url: "必须是 HTTP 或 HTTPS 地址",
-      });
-    }
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-      throw new ApiError(422, "URL_INVALID", "网盘地址不是有效的 URL", {
-        url: "必须是 HTTP 或 HTTPS 地址",
-      });
-    }
-    return value;
-  });
-
-const password = z
-  .string()
-  .max(500)
-  .refine((value) => !value.includes("\u0000"), "不能包含空字符")
-  .nullable()
-  .optional()
-  .transform((value) => (value === "" ? null : value));
-
-const createSchema = z
-  .object({
-    provider,
-    url,
-    password,
-    isPrimary: z.boolean().optional(),
-    note: z
-      .string()
-      .max(2000)
-      .refine((value) => !value.includes("\u0000"), "不能包含空字符")
-      .nullable()
-      .optional(),
-  })
-  .strict();
-
-const genericCreateSchema = createSchema.extend({
+const genericCreateSchema = cloudLinkCreateSchema.extend({
   ownerType: vocabulary("ownerType", LINK_OWNER_TYPES),
   ownerId: id,
 });
 
-const updateSchema = createSchema.partial();
+const updateSchema = cloudLinkCreateSchema.partial();
 
-export function normalizeUrl(value: string): string {
-  const parsed = new URL(value);
-  parsed.hash = "";
-  const path = parsed.pathname.replace(/\/+$/, "") || "/";
-  return `${parsed.protocol}//${parsed.host.toLowerCase()}${path}${parsed.search}`;
-}
+export { normalizeUrl };
 
 type OwnerWhere = { romId: string } | { releaseId: string };
-
-function ownerWhere(type: LinkOwnerType, ownerId: string): OwnerWhere {
-  return type === "rom" ? { romId: ownerId } : { releaseId: ownerId };
-}
-
-async function requireOwner(
-  tx: Tx,
-  type: LinkOwnerType,
-  ownerId: string,
-): Promise<OwnerWhere> {
-  if (type === "rom") {
-    if (!(await tx.rom.findUnique({ where: { id: ownerId } }))) {
-      throw notFound("ROM", ownerId);
-    }
-  } else if (!(await tx.release.findUnique({ where: { id: ownerId } }))) {
-    throw notFound("RELEASE", ownerId);
-  }
-  return ownerWhere(type, ownerId);
-}
 
 function linkOwner(link: CloudLink): OwnerWhere {
   if (link.romId) return { romId: link.romId };
@@ -222,55 +160,12 @@ export class CloudLinkController {
   private async createFor(
     type: LinkOwnerType,
     ownerId: string,
-    input: z.output<typeof createSchema>,
+    input: CloudLinkCreateInput,
     res: Response,
   ): Promise<CloudLink> {
-    const result = await this.prisma.write(async (tx) => {
-      const owner = await requireOwner(tx, type, ownerId);
-      const normalizedUrl = normalizeUrl(input.url);
-      const existing = await tx.cloudLink.findFirst({
-        where: { ...owner, provider: input.provider, normalizedUrl },
-      });
-      if (existing) {
-        const data: Prisma.CloudLinkUpdateInput = {};
-        if (!existing.password && input.password) {
-          data.password = input.password;
-        }
-        if (input.isPrimary === true && !existing.isPrimary) {
-          await tx.cloudLink.updateMany({
-            where: { ...owner, isPrimary: true },
-            data: { isPrimary: false },
-          });
-          data.isPrimary = true;
-        }
-        const link =
-          Object.keys(data).length > 0
-            ? await tx.cloudLink.update({ where: { id: existing.id }, data })
-            : existing;
-        return { link, duplicate: true };
-      }
-
-      const count = await tx.cloudLink.count({ where: owner });
-      const isPrimary = input.isPrimary ?? count === 0;
-      if (isPrimary) {
-        await tx.cloudLink.updateMany({
-          where: { ...owner, isPrimary: true },
-          data: { isPrimary: false },
-        });
-      }
-      const link = await tx.cloudLink.create({
-        data: {
-          ...owner,
-          provider: input.provider,
-          url: input.url,
-          normalizedUrl,
-          password: input.password ?? null,
-          isPrimary,
-          note: input.note ?? null,
-        },
-      });
-      return { link, duplicate: false };
-    });
+    const result = await this.prisma.write((tx) =>
+      createOwnedCloudLink(tx, type, ownerId, input),
+    );
     if (result.duplicate) {
       res.status(200);
       return Object.assign(result.link, { deduplicated: true });
@@ -294,7 +189,7 @@ export class CloudLinkController {
     @Body() body: unknown,
     @Res({ passthrough: true }) res: Response,
   ): Promise<CloudLink> {
-    return this.createFor("rom", romId, parse(createSchema, body), res);
+    return this.createFor("rom", romId, parse(cloudLinkCreateSchema, body), res);
   }
 
   @Post("releases/:releaseId/cloud-links")
@@ -303,7 +198,7 @@ export class CloudLinkController {
     @Body() body: unknown,
     @Res({ passthrough: true }) res: Response,
   ): Promise<CloudLink> {
-    return this.createFor("release", releaseId, parse(createSchema, body), res);
+    return this.createFor("release", releaseId, parse(cloudLinkCreateSchema, body), res);
   }
 
   @Patch("cloud-links/:id")

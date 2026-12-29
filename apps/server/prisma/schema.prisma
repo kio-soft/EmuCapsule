@@ -87,7 +87,7 @@ model Release {
   @@index([variantType])
 }
 
-/// 一个文件。身份用校验和，不用文件名。相同 SHA-1 可以有多条记录并共用存储键。
+/// 一个文件。身份用校验和，不用文件名。相同 MD5 可以有多条记录并共用存储键。
 model Rom {
   id            String         @id @default(cuid())
   platformId    String

@@ -34,3 +34,4 @@ export { type HealthReport, type HealthStatus } from "./types/health";
 export * from "./types/api";
 
 export * from "./types/scrape";
+export * from "./types/emulator";

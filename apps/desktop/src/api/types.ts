@@ -38,9 +38,12 @@ export interface Release {
 
 export interface RomSummary {
   id: string;
+  platformId?: string;
   fileName: string;
+  fileNames?: string[];
   size: number;
   sha1: string | null;
+  md5?: string | null;
   crc32?: string | null;
   discNumber?: number | null;
   sortOrder?: number;

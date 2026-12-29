@@ -41,13 +41,13 @@
 | POST | `/api/games` | 创建游戏 | `title`、`platformId`，可选 `sortTitle`、`description`、`developer`、`publisher`、`releaseYear` | Game |
 | GET | `/api/games/:id` | 游戏详情 | — | Game 字段，加 `releases` 摘要：`id`、`title`、`region`、`variantType`、`romCount` |
 | PATCH | `/api/games/:id` | 更新游戏 | 上列字段的子集 | Game。被改字段记入 `userEditedFields` |
-| DELETE | `/api/games/:id` | 删除游戏 | — | 仍有 Release 时 `409`，错误码 `GAME_HAS_RELEASES` |
+| DELETE | `/api/games/:id` | 删除游戏 | 可选查询参数 `cascade`、`deleteRoms` | 未指定 `cascade=true` 且仍有 Release 时 `409`，错误码 `GAME_HAS_RELEASES` |
 
 `coverMediaId` 由服务端按封面回退规则算好，方便列表不必自己拼媒体。详情里的完整媒体仍走 media 接口。列表的 `region` 和 `variantType` 按游戏下的发行筛选；`preferredRegion` 只影响封面选择，默认 `cn`。
 
 `sort` 可取 `title-asc`（默认）、`title-desc`、`year-desc`、`year-asc`、`created-desc`、`created-asc`、`updated-desc`。年份为空的游戏排在最后。`groupBy=platform` 先按平台 code 排序，再按 `sort` 排序，分页在此顺序上进行。
 
-游戏下已有关联 ROM 时，更改游戏平台若会造成平台不一致，返回 `422`，错误码 `PLATFORM_MISMATCH`。删除游戏会同时删除它名下的媒体。
+游戏下已有关联 ROM 时，更改游戏平台若会造成平台不一致，返回 `422`，错误码 `PLATFORM_MISMATCH`。删除游戏会同时删除它名下的媒体。`cascade=true` 会在同一事务内删除该游戏的全部发行及其媒体、整包链接。再加 `deleteRoms=true` 时，一并删除这些发行关联、且不再被其他游戏引用的 ROM，存储按引用计数清理。`deleteRoms=true` 必须与 `cascade=true` 同时使用。
 
 ## releases
 
@@ -56,31 +56,38 @@
 | GET | `/api/releases` | 全库发行列表 | 可选 `q`、`gameId`、`platformId`、`region`、`variantType` | Release 摘要与 `romCount` |
 | GET | `/api/games/:gameId/releases` | 某游戏的发行 | 可选 `q`、`region`、`variantType` | Release 摘要与 `romCount` |
 | POST | `/api/games/:gameId/releases` | 创建发行 | `title`、`region`、`variantType`，可选 `baseReleaseId`、`language`、`revision` | Release |
-| GET | `/api/releases/:id` | 发行详情 | — | Release，加关联 Rom 的 `id`、`fileName`、`size`、`sha1`、`discNumber`、`hasFile`，以及整包链接数量 |
+| GET | `/api/releases/:id` | 发行详情 | — | Release，加关联 Rom 的 `id`、`fileName`、`fileNames`、`size`、`md5`、`sha1`、`discNumber`、`hasFile`，以及整包链接数量 |
 | PATCH | `/api/releases/:id` | 更新发行 | 字段子集 | Release。改动记入 `userEditedFields` |
 | DELETE | `/api/releases/:id` | 删除发行 | — | 删除关联与整包链接，不删除 Rom 文件 |
-| POST | `/api/releases/:id/roms/:romId` | 关联 ROM | 可选 `discNumber`、`sortOrder` | 关联：`releaseId`、`romId`、`discNumber`、`sortOrder` |
+| POST | `/api/releases/:id/roms/:romId` | 关联 ROM | 可选 `discNumber`、`sortOrder`、`mergeDuplicates` | 关联：`releaseId`、`romId`、`discNumber`、`sortOrder` |
 | DELETE | `/api/releases/:id/roms/:romId` | 解除关联 | — | 不删除 Rom |
 
 创建和更新时校验：`region`、`variantType` 在词表内；`baseReleaseId` 属于同一 Game、不是自己、且不会成环。平台不一致的 Rom 返回 `422`，错误码 `PLATFORM_MISMATCH`。
 
-发行详情中的整包链接数量字段为 `cloudLinkCount`。删除仍被其他发行用作底本的发行时返回 `409`，错误码 `RELEASE_HAS_VARIANTS`。重复关联同一个 ROM 返回 `409`，错误码 `RELEASE_ROM_EXISTS`。删除发行也会删除它名下的媒体。
+发行详情中的整包链接数量字段为 `cloudLinkCount`。删除仍被其他发行用作底本的发行时返回 `409`，错误码 `RELEASE_HAS_VARIANTS`。重复关联同一个 ROM 返回 `409`，错误码 `RELEASE_ROM_EXISTS`。`mergeDuplicates=true` 会在关联后删除同平台、共用同一存储文件且没有关联发行、媒体和网盘链接的重复记录。删除发行也会删除它名下的媒体。
 
 ## roms
 
 | 方法 | 路径 | 用途 | 请求 | 响应 |
 | --- | --- | --- | --- | --- |
-| GET | `/api/roms` | 分页检索 | `q`、`platformId`、`sha1`、`crc32`、`gameId`、`releaseId`、`page`、`pageSize` | `id`、`platformId`、`fileName`、`size`、`sha1`、`crc32` |
+| GET | `/api/roms` | 分页检索 | `q`、`platformId`、`sha1`、`crc32`、`gameId`、`releaseId`、`unattached`、`page`、`pageSize` | `id`、`platformId`、`fileName`、`fileNames`、`hasFile`、`size`、`md5`、`sha1`、`crc32` |
 | POST | `/api/roms` | 上传并登记 | `multipart`：`file`、`platformId`，可选 `fileName`、`notes` | Rom，含 `crc32`、`md5`、`sha1`、`storageKey` |
+| POST | `/api/roms/external` | 登记外部 ROM | `platformId`、`fileName`、`provider`、`url`，可选 `password`、`note`、`notes`、`size`、`crc32`、`md5`、`sha1` | Rom，`hasFile` 为 false，并带上新建的单文件 CloudLink |
 | GET | `/api/roms/:id` | ROM 详情 | — | Rom 字段，加所属 Release 摘要、单文件 CloudLink |
 | PATCH | `/api/roms/:id` | 改显示名或备注 | `fileName`、`notes` | Rom。不接受客户端改校验和 |
 | DELETE | `/api/roms/:id` | 删除记录 | — | 按引用计数决定是否删除字节 |
+| POST | `/api/roms/:id/file-names` | 添加文件名 | `fileName` | `fileNames`。追加到 `filenames.txt`；已存在时返回 `409`，错误码 `ROM_FILE_NAME_EXISTS` |
+| DELETE | `/api/roms/:id/file-names` | 删除单个文件名 | 查询参数 `fileName` | 从 `filenames.txt` 移除；正在使用该名称的记录改用其余名称之一。最后一个文件名返回 `409`，错误码 `ROM_LAST_FILE_NAME` |
 | GET | `/api/roms/:id/content` | 下载文件 | — | 文件流。头里带 `Content-Length`、`X-Checksum-Crc32`、`X-Checksum-Md5`、`X-Checksum-Sha1` |
 
 | GET | `/api/roms/:id/checksums` | 读取校验信息 | — | `id`、`fileName`、`size`、`crc32`、`md5`、`sha1` |
 | GET | `/api/roms/:id/download-url` | 生成临时直链 | — | `url`、`contentPath`、`expiresAt`、`fileName`、`size`、`crc32`、`md5`、`sha1` |
 
-相同 SHA-1 再次上传时复用字节，响应仍是调用者这次登记的 Rom 记录，并带 `deduplicated: true`，便于界面说明没有存两份文件。
+`fileNames` 列出该 ROM 当前的文件名以及 `filenames.txt` 中记录过的其他文件名。`unattached=true` 只返回没有关联任何发行的 ROM，不能与 `gameId` 或 `releaseId` 同时使用。删除 ROM 时，共用同一存储文件且没有关联发行、媒体和网盘链接的重复记录会一并删除；级联删除游戏并删除 ROM 时同样如此。
+
+相同 MD5 再次上传时复用字节，响应仍是调用者这次登记的 Rom 记录，并带 `deduplicated: true`，便于界面说明没有存两份文件。MD5 相同但 SHA-1 不同时返回 `409`，错误码 `STORAGE_MD5_CONFLICT`。
+
+`POST /api/roms/external` 不接收文件。它新建一条没有 `storageKey` 的 Rom，并在同一事务里写入一条单文件网盘链接。`size` 省略时记为 `0`。`provider`、`url` 和提取码规则与 cloud-links 相同。这条记录随后可以像已上传的 ROM 一样关联到发行。
 
 ### ROM 下载与断点续传
 
@@ -172,7 +179,16 @@
 | GET | `/api/download/tasks/:id` | 登记详情 | — | 同上，Rom 任务附带校验和；Release 任务附带主整包链接 |
 | DELETE | `/api/download/tasks/:id` | 取消登记 | — | 不删除库内文件 |
 
-同一 `romId` 已有未完成登记时，POST 返回那条登记，并带 `deduplicated: true`。文件字节仍从 `GET /api/roms/:id/content` 读取。`releaseId` 任务在第一期不打包文件，只返回该发行的主 CloudLink，状态为 `link-only`。
+客户端开始传输前调用 POST 登记，并保存返回的登记 id；重试和续传沿用该登记。移除本机记录不会删除服务端登记。同一 `romId` 已有未完成登记时，POST 返回那条登记，并带 `deduplicated: true`。文件字节仍从 `GET /api/roms/:id/content` 读取。`releaseId` 任务在第一期不打包文件，只返回该发行的主 CloudLink，状态为 `link-only`。
+
+## settings
+
+| 方法 | 路径 | 用途 | 请求 | 响应 |
+| --- | --- | --- | --- | --- |
+| GET | `/api/settings` | 读取服务端目录 | — | `libraryDir`、`defaultLibraryDir` |
+| PATCH | `/api/settings` | 修改游戏仓库目录 | `libraryDir` | 同上 |
+
+`libraryDir` 必须是绝对路径。修改时服务端把当前仓库文件迁到新目录，新目录必须为空。新目录位于当前目录内部，或包含当前目录时，返回 `422`。
 
 ## auth
 

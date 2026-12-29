@@ -25,7 +25,7 @@ CloudLink * ──> Rom | Release
                 单文件用 romId，整包用 releaseId
 ```
 
-刮削任务、下载登记是运行记录，不属于这张藏品图。M1 已经建好 `ScrapeSource`、`ScrapeJob`、`ScrapeLog`。下载登记表 `DownloadTask` 在 M2 建立，`romId` 与 `releaseId` 恰有一个非空，同一个对象只保留一条登记。登录会话保存在 `AuthSession`，只存令牌摘要和过期时间。
+刮削任务、下载登记是运行记录，不属于这张藏品图。M1 已经建好 `ScrapeSource`、`ScrapeJob`、`ScrapeLog`。下载登记表 `DownloadTask` 在 M2 建立，`romId` 与 `releaseId` 恰有一个非空，同一个对象只保留一条登记。登录会话保存在 `AuthSession`，只存令牌摘要和过期时间。客户端另外持久保存本机下载记录，包括服务端地址、Rom、进度、校验和、保存位置和状态；桌面端保存在应用数据目录的 `downloads.json`，浏览器模式保存在 `localStorage`。
 
 ## Platform
 
@@ -45,7 +45,7 @@ Game 是某平台上的一部作品。
 
 外部编号（ScreenScraper 的游戏号、IGDB 的 id、REG-Vault 的 slug 等）单独放在来源映射里：`source` + `sourceId` + `gameId`。它们不是 Game 的固有属性，一个游戏可以同时对应多个来源。`GameSource` 还保存去除凭据后的原始资料 `rawPayload`、统一映射后的 `normalized` 和获取时间 `fetchedAt`。
 
-删除 Game 时，若仍有 Release，第一期拒绝删除。操作者先处理发行。
+删除 Game 时，若仍有 Release，默认拒绝删除。显式选择级联删除时，在同一事务内删除该游戏的全部 Release 及其媒体和整包链接；还可选择一并删除不再被其他游戏引用的 Rom。
 
 ## Release
 
@@ -78,15 +78,15 @@ Release 是 Game 下面的一次发行或变体。
 
 ## Rom
 
-Rom 是一个文件。
+Rom 是一个文件。仓库里可以已经有字节，也可以暂时只有网盘链接。
 
 建议字段：`id`、`platformId`、`fileName`、`size`、`crc32`、`md5`、`sha1`、`storageKey`、`notes`、时间戳。
 
-身份用校验和，不用文件名。上传时由存储层计算三种校验和。SHA-1 决定存储键：已有相同 SHA-1 则复用字节。文件名可以改，改名不改变校验和，也不移动存储对象。
+身份用校验和，不用文件名。上传时由存储层计算三种校验和。MD5 决定存储键 `roms/<MD5 前两位>/<MD5>/<MD5><原扩展名>`。目录内的 `checksums.json` 记录 crc32、md5、sha1 和大小，`filenames.txt` 逐行追加记录该文件出现过的文件名。已有相同 MD5 且 SHA-1 一致则复用字节和存储键。文件名可以改，改名不改变校验和，也不移动存储对象。
 
-没有文件、只有网盘链接的条目，第一期不造一条空的 Rom。整包链接挂在 Release 上；单文件链接必须先有 Rom 记录。若操作者还没把文件放进仓库，可以先建发行和整包链接，文件以后再上传并关联。
+没有仓库内文件、只有网盘链接的单文件，登记为外部 Rom：`storageKey` 为空，`hasFile` 为 false，校验和与大小可后补。单文件网盘链接挂在这条 Rom 上。整包链接仍挂在 Release 上，不为整包制造空的 Rom。未知大小记为 `0`，未知校验和保持空。
 
-删除 Rom 时删除它的关联、它名下的媒体和它的单文件链接。存储对象按 SHA-1 引用计数，归零才删除字节。
+删除 Rom 时删除它的关联、它名下的媒体和它的单文件链接，并一并删除共用同一存储键、且没有关联发行、媒体和链接的重复 Rom。没有存储键的外部 Rom 只删除记录本身。存储对象按存储键引用计数，归零才删除字节。
 
 ## ReleaseRom
 
@@ -129,7 +129,7 @@ BIOS 不放进这条关联。需要 BIOS 才能启动是第二期的事。
 
 网盘链接也是多态，但是只在 Rom 和 Release 之间二选一：`romId` 与 `releaseId` **恰有一个非空**。
 
-- 单文件链接填写 `romId`。
+- 单文件链接填写 `romId`。这条 Rom 可以已经有仓库内文件，也可以是还没有字节的外部 Rom。
 - 整包链接填写 `releaseId`。这是整包的约定位置，不把整包拆成虚构的 Rom。
 
 建议字段：`provider`、`url`、`password`、`isPrimary`、`note`、时间戳。`provider` 与提取码的统一规则见 [网盘信息](05-cloud-storage.md)。
@@ -155,7 +155,7 @@ BIOS 不放进这条关联。需要 BIOS 才能启动是第二期的事。
 1. 删除媒体或链接，只影响自身和对应字节。
 2. 删除 Rom，去掉关联和单文件链接；存储按引用计数。
 3. 删除 Release，去掉关联和整包链接，不删除仍被别处引用的 Rom。
-4. 删除 Game，仅当下面已经没有 Release。
+4. 删除 Game，仅当下面已经没有 Release。级联删除会把第 3、4 步（可选第 2 步）放进同一事务。
 
 ## M1 要落成的内容
 

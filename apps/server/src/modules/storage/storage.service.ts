@@ -27,12 +27,43 @@ export interface ByteRange {
 
 export type StorageInput = Buffer | Readable;
 
+export function isLegacyRomKey(key: string): boolean {
+  const match = /^roms\/([a-f0-9]{2})\/([a-f0-9]{40})$/.exec(key);
+  return Boolean(match && match[2]!.startsWith(match[1]!));
+}
+
+/** 取原文件名的扩展名（含点，小写）；没有合法扩展名时返回空字符串。 */
+export function romExtension(fileName: string | undefined): string {
+  const match = /[^.]\.([A-Za-z0-9]{1,10})$/.exec((fileName ?? "").trim());
+  return match ? `.${match[1]!.toLowerCase()}` : "";
+}
+
+export function isMd5RomKey(key: string): boolean {
+  const match = /^roms\/([a-f0-9]{2})\/([a-f0-9]{32})\/([a-f0-9]{32})(\.[a-z0-9]{1,10})?$/.exec(key);
+  return Boolean(match && match[2] === match[3] && match[2]!.startsWith(match[1]!));
+}
+
+/** 需要迁移的 ROM 存储键：以 SHA-1 命名的旧布局，或缺少扩展名的 MD5 文件。 */
+export function needsRomMigration(key: string, fileName?: string): boolean {
+  const parts = key.split("/");
+  if ((parts.length === 3 || parts.length === 4) && isLegacyRomKey(parts.slice(0, 3).join("/"))) {
+    return true;
+  }
+  return isMd5RomKey(key) && parts[3] === parts[2] && romExtension(fileName) !== "";
+}
+
+export function romStorageKey(md5: string, fileName?: string): string {
+  return `roms/${md5.slice(0, 2)}/${md5}/${md5}${romExtension(fileName)}`;
+}
+
 export abstract class StorageService {
   /** 接收流并计算校验和，暂存的内容尚未进入正式存储。 */
   abstract stage(input: StorageInput): Promise<StagedObject>;
+  /** ROM 以 MD5 加原扩展名命名并放进 MD5 目录，新的 fileName 追加到目录内的文件名列表中。 */
   abstract commit(
     staged: StagedObject,
     namespace: StorageNamespace,
+    fileName?: string,
   ): Promise<StoredObject>;
   abstract discard(staged: StagedObject): Promise<void>;
   abstract readStaged(staged: StagedObject, length: number): Promise<Buffer>;
@@ -40,11 +71,34 @@ export abstract class StorageService {
   abstract write(
     input: StorageInput,
     namespace: StorageNamespace,
+    fileName?: string,
   ): Promise<StoredObject>;
+  /** 把旧布局的 ROM 文件迁到 MD5 目录下并以 MD5 加扩展名命名，返回新的存储键。文件不存在时返回 null。 */
+  abstract migrateLegacyRom(
+    key: string,
+    fileName: string,
+    known: Partial<Checksums>,
+  ): Promise<string | null>;
+  /** 把尚未记录的文件名追加到 ROM 目录的文件名列表，并确保校验清单格式正确。 */
+  abstract recordRomFileNames(
+    key: string,
+    fileNames: string[],
+    known?: Partial<Checksums>,
+  ): Promise<void>;
+  /** 读取 ROM 目录中记录过的全部文件名。 */
+  abstract readRomFileNames(key: string): Promise<string[]>;
+  /** 从 ROM 目录的文件名列表中移除一个文件名。 */
+  abstract removeRomFileName(key: string, fileName: string): Promise<void>;
   abstract writeAt(key: string, input: StorageInput): Promise<Checksums>;
   abstract read(key: string, range?: ByteRange): Promise<Readable>;
   abstract delete(key: string): Promise<void>;
   abstract exists(key: string): Promise<boolean>;
   abstract size(key: string): Promise<number>;
   abstract check(): Promise<void>;
+  /** 当前游戏仓库目录的绝对路径。 */
+  abstract libraryDirectory(): string;
+  /** 直接改用已有的仓库目录，不移动文件。 */
+  abstract useLibrary(directory: string): void;
+  /** 把仓库文件迁到新目录，并改用该目录。 */
+  abstract relocateLibrary(directory: string): Promise<void>;
 }

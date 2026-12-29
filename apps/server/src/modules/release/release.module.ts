@@ -35,6 +35,7 @@ import {
 } from "../../common/validation";
 import { PrismaService, type Tx } from "../../prisma/prisma.service";
 import { StorageCleanupService } from "../storage/storage-cleanup.service";
+import { StorageService } from "../storage/storage.service";
 
 const region = vocabulary("region", REGIONS, "REGION_UNKNOWN");
 const variantType = vocabulary(
@@ -60,6 +61,7 @@ const attachSchema = z
   .object({
     discNumber: z.number().int().min(1).max(100000).nullable().optional(),
     sortOrder: z.number().int().min(0).max(100000).optional(),
+    mergeDuplicates: z.boolean().optional(),
   })
   .strict();
 
@@ -117,6 +119,7 @@ export class ReleaseController {
   constructor(
     private readonly prisma: PrismaService,
     private readonly cleanup: StorageCleanupService,
+    private readonly storage: StorageService,
   ) {}
 
   private async listWhere(
@@ -225,15 +228,22 @@ export class ReleaseController {
     const { roms, _count, ...fields } = release;
     return {
       ...fields,
-      roms: roms.map((link) => ({
+      roms: await Promise.all(roms.map(async (link) => ({
         id: link.rom.id,
         fileName: link.rom.fileName,
+        fileNames: [
+          ...new Set([
+            link.rom.fileName,
+            ...(link.rom.storageKey ? await this.storage.readRomFileNames(link.rom.storageKey) : []),
+          ]),
+        ],
         size: Number(link.rom.size),
+        md5: link.rom.md5,
         sha1: link.rom.sha1,
         hasFile: Boolean(link.rom.storageKey),
         discNumber: link.discNumber,
         sortOrder: link.sortOrder,
-      })),
+      }))),
       cloudLinkCount: _count.cloudLinks,
     };
   }
@@ -325,7 +335,7 @@ export class ReleaseController {
           "这个发行已经关联了该 ROM",
         );
       }
-      return tx.releaseRom.create({
+      const link = await tx.releaseRom.create({
         data: {
           releaseId: id,
           romId,
@@ -333,6 +343,19 @@ export class ReleaseController {
           sortOrder: input.sortOrder ?? 0,
         },
       });
+      if (input.mergeDuplicates && rom.storageKey) {
+        await tx.rom.deleteMany({
+          where: {
+            id: { not: romId },
+            platformId: rom.platformId,
+            storageKey: rom.storageKey,
+            releases: { none: {} },
+            media: { none: {} },
+            cloudLinks: { none: {} },
+          },
+        });
+      }
+      return link;
     });
   }
 

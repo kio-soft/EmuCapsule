@@ -28,6 +28,7 @@ import {
   paginated,
   parse,
   parsePatch,
+  queryBoolean,
   queryInt,
   requiredText,
   search,
@@ -86,10 +87,38 @@ const createSchema = z
 
 const updateSchema = createSchema.partial();
 
+const deleteSchema = z
+  .object({
+    cascade: queryBoolean.optional(),
+    deleteRoms: queryBoolean.optional(),
+  })
+  .strict()
+  .refine((value) => !value.deleteRoms || value.cascade === true, {
+    path: ["deleteRoms"],
+    message: "deleteRoms 需要同时指定 cascade=true",
+  });
+
 export async function requirePlatform(tx: Tx, platformId: string): Promise<void> {
   if (!(await tx.platform.findUnique({ where: { id: platformId } }))) {
     throw notFound("PLATFORM", platformId);
   }
+}
+
+/** 删除与已删 ROM 共用同一存储文件、且没有关联发行、媒体或网盘链接的重复记录。 */
+export async function deleteUnattachedDuplicates(
+  tx: Tx,
+  storageKeys: Array<string | null>,
+): Promise<void> {
+  const keys = [...new Set(storageKeys.filter((key): key is string => Boolean(key)))];
+  if (keys.length === 0) return;
+  await tx.rom.deleteMany({
+    where: {
+      storageKey: { in: keys },
+      releases: { none: {} },
+      media: { none: {} },
+      cloudLinks: { none: {} },
+    },
+  });
 }
 
 interface GameListItem {
@@ -272,7 +301,8 @@ export class GameController {
 
   @Delete(":id")
   @HttpCode(204)
-  async remove(@Param("id") id: string): Promise<void> {
+  async remove(@Param("id") id: string, @Query() query: QueryParams): Promise<void> {
+    const options = parse(deleteSchema, query);
     await this.prisma.write(async (tx) => {
       const game = await tx.game.findUnique({
         where: { id },
@@ -282,16 +312,47 @@ export class GameController {
         },
       });
       if (!game) throw notFound("GAME", id);
+      const keys: Array<string | null> = game.media.map((media) => media.storageKey);
       if (game._count.releases > 0) {
-        throw new ApiError(409, "GAME_HAS_RELEASES", "这个游戏下仍有发行，无法删除", {
-          releaseCount: game._count.releases,
+        if (!options.cascade) {
+          throw new ApiError(409, "GAME_HAS_RELEASES", "这个游戏下仍有发行，无法删除", {
+            releaseCount: game._count.releases,
+          });
+        }
+        const releases = await tx.release.findMany({
+          where: { gameId: id },
+          select: {
+            media: { select: { storageKey: true } },
+            roms: { select: { romId: true } },
+          },
         });
+        for (const release of releases) {
+          keys.push(...release.media.map((media) => media.storageKey));
+        }
+        // 底本引用限制删除，先解除同一游戏内的底本关系。
+        await tx.release.updateMany({
+          where: { gameId: id, baseReleaseId: { not: null } },
+          data: { baseReleaseId: null },
+        });
+        await tx.release.deleteMany({ where: { gameId: id } });
+
+        const romIds = [...new Set(releases.flatMap((r) => r.roms.map((link) => link.romId)))];
+        if (options.deleteRoms && romIds.length > 0) {
+          const roms = await tx.rom.findMany({
+            where: { id: { in: romIds }, releases: { none: {} } },
+            select: { id: true, storageKey: true, media: { select: { storageKey: true } } },
+          });
+          if (roms.length > 0) {
+            await tx.rom.deleteMany({ where: { id: { in: roms.map((rom) => rom.id) } } });
+            for (const rom of roms) {
+              keys.push(rom.storageKey, ...rom.media.map((media) => media.storageKey));
+            }
+            await deleteUnattachedDuplicates(tx, roms.map((rom) => rom.storageKey));
+          }
+        }
       }
       await tx.game.delete({ where: { id } });
-      await this.cleanup.release(
-        tx,
-        game.media.map((media) => media.storageKey),
-      );
+      await this.cleanup.release(tx, keys);
     });
   }
 }

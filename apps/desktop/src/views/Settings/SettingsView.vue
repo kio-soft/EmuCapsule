@@ -2,7 +2,9 @@
 import { onMounted, ref, watch } from "vue";
 import { REGIONS } from "@emucapsule/shared";
 import {
+  api,
   errorMessage,
+  get,
   getAll,
   logout,
   normalizeServer,
@@ -16,9 +18,38 @@ import LoginForm from "../../components/LoginForm.vue";
 import { healthLabel } from "../../health-label";
 import { label, notify, regionLabels, sourceLabels } from "../../labels";
 import { useHealthStore } from "../../stores/health";
+import { browserStorage } from "../../stores/downloads";
+import { directoryLabel, supportsDirectoryPicker } from "../../download/browser-storage";
+
+async function chooseDirectory(field: "downloadDir" | "downloadTempDir"): Promise<void> {
+  if (!browserStorage) return;
+  try {
+    form.value[field] = await browserStorage.pickDirectory();
+    error.value = "";
+  } catch (caught) {
+    if (caught instanceof DOMException && caught.name === "AbortError") return;
+    error.value = errorMessage(caught);
+  }
+}
+
+async function loadLibrary(): Promise<void> {
+  if (!session.token) {
+    libraryDir.value = "";
+    return;
+  }
+  try {
+    const current = await get<{ libraryDir: string }>("/settings");
+    libraryDir.value = current.libraryDir;
+    savedLibraryDir.value = current.libraryDir;
+  } catch (caught) {
+    error.value = errorMessage(caught);
+  }
+}
 
 const health = useHealthStore();
 const form = ref({ ...settings });
+const libraryDir = ref("");
+const savedLibraryDir = ref("");
 const error = ref("");
 const connection = ref("");
 const testing = ref(false);
@@ -54,12 +85,20 @@ async function test(): Promise<void> {
   }
 }
 
-function save(): void {
+async function save(): Promise<void> {
   error.value = "";
   try {
     const previous = settings.serverUrl;
     saveSettings({ ...form.value, concurrency: Number(form.value.concurrency) });
     form.value = { ...settings };
+    const nextLibrary = libraryDir.value.trim();
+    if (session.token && nextLibrary && nextLibrary !== savedLibraryDir.value) {
+      const current = await api<{ libraryDir: string }>("PATCH", "/settings", {
+        body: { libraryDir: nextLibrary },
+      });
+      libraryDir.value = current.libraryDir;
+      savedLibraryDir.value = current.libraryDir;
+    }
     notify(previous !== settings.serverUrl ? "设置已保存，请登录新的服务端" : "设置已保存");
     void health.refresh();
   } catch (caught) {
@@ -76,8 +115,14 @@ async function signOut(): Promise<void> {
   }
 }
 
-onMounted(() => void loadSources());
-watch(() => session.token, () => void loadSources());
+onMounted(() => {
+  void loadSources();
+  void loadLibrary();
+});
+watch(() => session.token, () => {
+  void loadSources();
+  void loadLibrary();
+});
 </script>
 
 <template>
@@ -92,6 +137,17 @@ watch(() => session.token, () => void loadSources());
 
     <form class="panel form" @submit.prevent="save">
       <h2>连接与下载</h2>
+      <label>
+        游戏仓库目录
+        <input
+          v-model="libraryDir"
+          :disabled="!session.token"
+          placeholder="登录后可修改服务端仓库目录"
+        />
+      </label>
+      <p class="muted small-text">
+        ROM 和媒体文件保存在这个目录。修改后，服务端会把现有文件迁到新目录；新目录必须为空，并且使用绝对路径。
+      </p>
       <label>
         服务端地址
         <div class="row">
@@ -110,16 +166,81 @@ watch(() => session.token, () => void loadSources());
       <p v-if="connection" class="muted">{{ connection }}</p>
       <p class="muted small-text">更换服务端地址后需要重新登录。</p>
 
-      <label>
-        下载目录
-        <input v-model="form.downloadDir" placeholder="例如 D:\Games\ROMs" />
-      </label>
+      <div class="form-field">
+        <label for="download-dir">下载目录</label>
+        <div class="row">
+          <input
+            v-if="!browserStorage"
+            id="download-dir"
+            v-model="form.downloadDir"
+            class="grow"
+            placeholder="例如 D:\Games\ROMs"
+          />
+          <template v-else>
+            <input
+              id="download-dir"
+              :value="directoryLabel(form.downloadDir)"
+              class="grow"
+              readonly
+            />
+            <button
+              v-if="supportsDirectoryPicker()"
+              type="button"
+              @click="chooseDirectory('downloadDir')"
+            >
+              选择目录
+            </button>
+            <button v-if="form.downloadDir" type="button" @click="form.downloadDir = ''">
+              使用浏览器存储
+            </button>
+          </template>
+        </div>
+        <p class="muted small-text">
+          <template v-if="browserStorage">
+            浏览器模式可以将文件保存到所选目录或浏览器存储。重新打开浏览器后，可能需要再次授权目录。
+          </template>
+          <template v-else>留空时使用系统下载目录下的 EmuCapsule。</template>
+        </p>
+      </div>
+      <div class="form-field">
+        <label for="download-temp-dir">下载临时目录</label>
+        <div class="row">
+          <input
+            v-if="!browserStorage"
+            id="download-temp-dir"
+            v-model="form.downloadTempDir"
+            class="grow"
+            placeholder="留空则使用下载目录"
+          />
+          <template v-else>
+            <input
+              id="download-temp-dir"
+              :value="form.downloadTempDir ? directoryLabel(form.downloadTempDir) : '与下载目录相同'"
+              class="grow"
+              readonly
+            />
+            <button
+              v-if="supportsDirectoryPicker()"
+              type="button"
+              @click="chooseDirectory('downloadTempDir')"
+            >
+              选择目录
+            </button>
+            <button v-if="form.downloadTempDir" type="button" @click="form.downloadTempDir = ''">
+              与下载目录相同
+            </button>
+          </template>
+        </div>
+        <p class="muted small-text">
+          未完成的下载先写入临时目录，校验通过后再移到下载目录。已开始的任务继续使用原来的临时目录。
+        </p>
+      </div>
       <label>
         下载并发数
         <input v-model.number="form.concurrency" type="number" min="1" max="10" step="1" required />
       </label>
       <p class="muted small-text">
-        下载目录和并发数会保存下来，供后续版本的本机下载队列使用。当前详情页的下载按钮使用浏览器或系统的默认下载位置。
+        同时下载 1 到 10 个文件。更改下载目录后，已开始的任务仍保存在原目录。
       </p>
 
       <label>
@@ -134,7 +255,12 @@ watch(() => session.token, () => void loadSources());
 
       <p v-if="error" class="alert error">{{ error }}</p>
       <div class="form-actions">
-        <button type="button" @click="form = { ...settings }; error = ''">还原</button>
+        <button
+          type="button"
+          @click="form = { ...settings }; libraryDir = savedLibraryDir; error = ''"
+        >
+          还原
+        </button>
         <button type="submit" class="primary">保存设置</button>
       </div>
     </form>

@@ -6,7 +6,7 @@ import { describe, it } from "node:test";
 import { parseRange } from "../../common/file-response";
 import { pagination } from "../../common/validation";
 import { selectCover } from "../game/cover";
-import { LocalStorageService } from "./local-storage.service";
+import { LocalStorageService, ROM_FILE_NAMES, ROM_MANIFEST } from "./local-storage.service";
 
 async function collect(stream: NodeJS.ReadableStream): Promise<Buffer> {
   const chunks: Buffer[] = [];
@@ -42,6 +42,107 @@ describe("local storage", () => {
       assert.equal(await storage.exists(media.storageKey), true);
       await assert.rejects(() => storage.read("../outside"));
       await storage.check();
+
+      const next = await fs.mkdtemp(path.join(os.tmpdir(), "emucapsule-library-"));
+      await fs.rm(next, { recursive: true, force: true });
+      await storage.relocateLibrary(next);
+      assert.equal(storage.libraryDirectory(), path.resolve(next));
+      assert.equal(await storage.exists(media.storageKey), true);
+      await storage.relocateLibrary(root);
+      await fs.rm(next, { recursive: true, force: true });
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("stores ROMs under their MD5 inside an MD5 directory with a checksum manifest", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "emucapsule-storage-"));
+    try {
+      const storage = new LocalStorageService(root);
+      const name = "测试游戏 (Japan) [Hard].nes";
+      const first = await storage.write(Buffer.from("123456789"), "roms", name);
+      assert.equal(first.storageKey, `roms/25/${first.md5}/${first.md5}.nes`);
+      const directory = path.join(root, "roms", "25", first.md5);
+      const manifest = JSON.parse(await fs.readFile(path.join(directory, ROM_MANIFEST), "utf8"));
+      assert.deepEqual(manifest, {
+        crc32: first.crc32,
+        md5: first.md5,
+        sha1: first.sha1,
+        size: 9,
+      });
+
+      const second = await storage.write(Buffer.from("123456789"), "roms", "other.nes");
+      assert.equal(second.deduplicated, true);
+      assert.equal(second.storageKey, first.storageKey);
+      assert.deepEqual(
+        JSON.parse(await fs.readFile(path.join(directory, ROM_MANIFEST), "utf8")),
+        manifest,
+      );
+      await storage.write(Buffer.from("123456789"), "roms", name);
+      const namesFile = path.join(directory, ROM_FILE_NAMES);
+      assert.equal(await fs.readFile(namesFile, "utf8"), `${name}\nother.nes\n`);
+      assert.deepEqual(await storage.readRomFileNames(first.storageKey), [name, "other.nes"]);
+      await storage.removeRomFileName(first.storageKey, "other.nes");
+      assert.equal(await fs.readFile(namesFile, "utf8"), `${name}\n`);
+
+      await fs.rm(namesFile);
+      await fs.writeFile(
+        path.join(directory, ROM_MANIFEST),
+        JSON.stringify({ fileName: "old.nes", ...manifest }),
+      );
+      await storage.recordRomFileNames(first.storageKey, [name]);
+      assert.equal(await fs.readFile(namesFile, "utf8"), `old.nes\n${name}\n`);
+      assert.deepEqual(
+        JSON.parse(await fs.readFile(path.join(directory, ROM_MANIFEST), "utf8")),
+        manifest,
+      );
+      assert.equal((await collect(await storage.read(first.storageKey))).toString(), "123456789");
+      await assert.rejects(() => storage.read(`roms/f7/${first.sha1}/..`));
+
+      await fs.writeFile(
+        path.join(directory, ROM_MANIFEST),
+        JSON.stringify({ ...manifest, sha1: "0".repeat(40) }),
+      );
+      await assert.rejects(() => storage.write(Buffer.from("123456789"), "roms", name));
+
+      await storage.delete(first.storageKey);
+      await assert.rejects(() => fs.stat(directory));
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("migrates legacy SHA-1 named ROM files", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "emucapsule-storage-"));
+    try {
+      const storage = new LocalStorageService(root);
+      const sha1 = "f7c3bc1d808e04732adf679965ccc34ca7ae3441";
+      const md5 = "25f9e794323b453885f5181f1b624d0b";
+      const legacy = `roms/f7/${sha1}`;
+      const expected = `roms/25/${md5}/${md5}.nes`;
+      for (const key of [
+        legacy,
+        `${legacy}/${sha1}`,
+        `${legacy}/游戏 (Japan).nes`,
+        `roms/25/${md5}/${md5}`,
+      ]) {
+        const sums = await storage.writeAt(key, Buffer.from("123456789"));
+        if (key.startsWith(`${legacy}/`)) {
+          await fs.writeFile(path.join(root, legacy, ROM_MANIFEST), "{}");
+        }
+        const next = await storage.migrateLegacyRom(key, "game.nes", key === legacy ? {} : sums);
+        assert.equal(next, expected);
+        assert.equal(await storage.migrateLegacyRom(key, "game.nes", {}), expected);
+        const directory = path.join(root, "roms", "25", md5);
+        const manifest = JSON.parse(await fs.readFile(path.join(directory, ROM_MANIFEST), "utf8"));
+        assert.equal(manifest.fileName, undefined);
+        assert.equal(await fs.readFile(path.join(directory, ROM_FILE_NAMES), "utf8"), "game.nes\n");
+        assert.equal(manifest.crc32, "cbf43926");
+        assert.equal(manifest.sha1, sha1);
+        assert.equal(await storage.size(expected), 9);
+        assert.deepEqual(await fs.readdir(path.join(root, "roms")), ["25"]);
+        await storage.delete(expected);
+      }
     } finally {
       await fs.rm(root, { recursive: true, force: true });
     }

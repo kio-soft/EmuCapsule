@@ -12,6 +12,7 @@ import type { GameSummary, Release, RomSummary } from "../../api/types";
 import AuthMedia from "../../components/AuthMedia.vue";
 import Modal from "../../components/Modal.vue";
 import Pagination from "../../components/Pagination.vue";
+import UnattachedRoms from "../../components/UnattachedRoms.vue";
 import { label, notify, regionLabels, variantLabels } from "../../labels";
 
 const route = useRoute();
@@ -155,7 +156,7 @@ onBeforeUnmount(() => {
   sequence++;
 });
 
-const dialog = ref<"game" | "rom" | null>(null);
+const dialog = ref<"game" | "rom" | "external" | null>(null);
 const saving = ref(false);
 const formError = ref("");
 const newGame = ref({ title: "", platformId: "", releaseYear: "" as string | number, description: "" });
@@ -164,8 +165,15 @@ const romFile = ref<File | null>(null);
 const uploaded = ref<RomSummary | null>(null);
 const attachReleases = ref<Release[]>([]);
 const attachRelease = ref("");
+const externalRom = ref({
+  fileName: "",
+  provider: "baidu",
+  url: "",
+  password: "",
+  note: "",
+});
 
-function openDialog(kind: "game" | "rom"): void {
+function openDialog(kind: "game" | "rom" | "external"): void {
   dialog.value = kind;
   formError.value = "";
   const platformId = q("platformId") || platforms.value[0]?.id || "";
@@ -173,12 +181,46 @@ function openDialog(kind: "game" | "rom"): void {
   romPlatform.value = platformId;
   romFile.value = null;
   uploaded.value = null;
+  attachingExisting.value = false;
+  mergeDuplicates.value = false;
+  releasesLoaded.value = false;
   attachRelease.value = "";
   attachReleases.value = [];
+  externalRom.value = {
+    fileName: "",
+    provider: "baidu",
+    url: "",
+    password: "",
+    note: "",
+  };
 }
 
+const unattached = ref<InstanceType<typeof UnattachedRoms> | null>(null);
+const attachingExisting = ref(false);
+const releasesLoaded = ref(false);
+const mergeDuplicates = ref(false);
+
 function closeDialog(): void {
-  if (!saving.value) dialog.value = null;
+  if (saving.value) return;
+  dialog.value = null;
+  if (uploaded.value) void unattached.value?.load();
+}
+
+async function openAttachExisting(rom: RomSummary, merge = false): Promise<void> {
+  openDialog("rom");
+  attachingExisting.value = true;
+  mergeDuplicates.value = merge;
+  romPlatform.value = rom.platformId ?? "";
+  uploaded.value = rom;
+  try {
+    const releases = await getAll<Release>("/releases", { platformId: romPlatform.value });
+    if (uploaded.value?.id === rom.id) {
+      attachReleases.value = releases;
+      releasesLoaded.value = true;
+    }
+  } catch (caught) {
+    formError.value = errorMessage(caught);
+  }
 }
 
 async function createGame(): Promise<void> {
@@ -217,7 +259,32 @@ async function uploadRom(): Promise<void> {
     body.append("platformId", romPlatform.value);
     body.append("file", romFile.value);
     uploaded.value = await post<RomSummary>("/roms", body);
-    attachReleases.value = await getAll<Release>("/releases", { platformId: romPlatform.value });
+    await loadAttachReleases();
+  } catch (caught) {
+    formError.value = errorMessage(caught);
+  } finally {
+    saving.value = false;
+  }
+}
+
+async function loadAttachReleases(): Promise<void> {
+  attachReleases.value = await getAll<Release>("/releases", { platformId: romPlatform.value });
+  releasesLoaded.value = true;
+}
+
+async function addExternalRom(): Promise<void> {
+  saving.value = true;
+  formError.value = "";
+  try {
+    uploaded.value = await post<RomSummary>("/roms/external", {
+      platformId: romPlatform.value,
+      fileName: externalRom.value.fileName.trim(),
+      provider: externalRom.value.provider,
+      url: externalRom.value.url.trim(),
+      ...(externalRom.value.password ? { password: externalRom.value.password } : {}),
+      ...(externalRom.value.note.trim() ? { note: externalRom.value.note.trim() } : {}),
+    });
+    await loadAttachReleases();
   } catch (caught) {
     formError.value = errorMessage(caught);
   } finally {
@@ -230,9 +297,13 @@ async function attach(): Promise<void> {
   saving.value = true;
   formError.value = "";
   try {
-    await post(`/releases/${enc(attachRelease.value)}/roms/${enc(uploaded.value.id)}`, {});
+    await post(
+      `/releases/${enc(attachRelease.value)}/roms/${enc(uploaded.value.id)}`,
+      mergeDuplicates.value ? { mergeDuplicates: true } : {},
+    );
     notify("ROM 已关联到发行");
     dialog.value = null;
+    void unattached.value?.load();
   } catch (caught) {
     formError.value = errorMessage(caught);
   } finally {
@@ -259,6 +330,7 @@ watch(
       </div>
       <div class="row">
         <button type="button" @click="openDialog('rom')">上传 ROM</button>
+        <button type="button" @click="openDialog('external')">添加外部 ROM</button>
         <button type="button" class="primary" @click="openDialog('game')">添加游戏</button>
       </div>
     </div>
@@ -407,6 +479,8 @@ watch(
       @size="update({ pageSize: $event })"
     />
 
+    <UnattachedRoms ref="unattached" :platforms="platformMap" @attach="openAttachExisting" />
+
     <Modal v-if="dialog === 'game'" title="添加游戏" @close="closeDialog">
       <form class="form" @submit.prevent="createGame">
         <label>游戏标题<input v-model="newGame.title" required maxlength="500" /></label>
@@ -426,8 +500,14 @@ watch(
       </form>
     </Modal>
 
-    <Modal v-if="dialog === 'rom'" title="上传 ROM" @close="closeDialog">
-      <form v-if="!uploaded" class="form" @submit.prevent="uploadRom">
+    <Modal
+      v-if="dialog === 'rom' || dialog === 'external'"
+      :title="
+        attachingExisting ? '关联 ROM' : dialog === 'external' ? '添加外部 ROM' : '上传 ROM'
+      "
+      @close="closeDialog"
+    >
+      <form v-if="!uploaded && dialog === 'rom'" class="form" @submit.prevent="uploadRom">
         <label>
           平台
           <select v-model="romPlatform" required>
@@ -450,10 +530,53 @@ watch(
           </button>
         </div>
       </form>
-      <div v-else class="form">
+      <form v-else-if="!uploaded && dialog === 'external'" class="form" @submit.prevent="addExternalRom">
+        <p class="muted small-text">登记还没有放进仓库、只保存在网盘上的 ROM。</p>
+        <label>
+          平台
+          <select v-model="romPlatform" required>
+            <option v-for="p in platforms" :key="p.id" :value="p.id">{{ p.name }}</option>
+          </select>
+        </label>
+        <label>文件名<input v-model="externalRom.fileName" required maxlength="500" /></label>
+        <label>
+          网盘
+          <select v-model="externalRom.provider">
+            <option value="ctfile">城通网盘</option>
+            <option value="baidu">百度网盘</option>
+            <option value="tianyi">天翼云盘</option>
+            <option value="115">115 网盘</option>
+          </select>
+        </label>
+        <label>链接地址<input v-model="externalRom.url" type="url" required /></label>
+        <label>提取码<input v-model="externalRom.password" /></label>
+        <label>备注<input v-model="externalRom.note" /></label>
+        <p v-if="formError" class="alert error">{{ formError }}</p>
+        <div class="form-actions">
+          <button type="button" :disabled="saving" @click="closeDialog">取消</button>
+          <button type="submit" class="primary" :disabled="saving">
+            {{ saving ? "正在添加…" : "添加" }}
+          </button>
+        </div>
+      </form>
+      <div v-else-if="uploaded" class="form">
         <p>
-          {{ uploaded.deduplicated ? "相同文件已在库中，本次已登记为新记录。" : "ROM 上传完成。" }}
+          <template v-if="!attachingExisting">
+            {{
+              dialog === "external"
+                ? "外部 ROM 已登记。"
+                : uploaded.deduplicated
+                  ? "相同文件已在库中，本次已登记为新记录。"
+                  : "ROM 上传完成。"
+            }}
+          </template>
           <strong>{{ uploaded.fileName }}</strong>
+        </p>
+        <p v-if="mergeDuplicates" class="muted small-text">
+          关联后，内容相同且没有媒体和网盘链接的重复记录会被合并。
+        </p>
+        <p v-if="releasesLoaded && !attachReleases.length" class="muted small-text">
+          这个平台还没有发行。ROM 会保留在仓库主页的「未关联的 ROM」中。
         </p>
         <label>
           关联到发行
@@ -466,7 +589,9 @@ watch(
         </label>
         <p v-if="formError" class="alert error">{{ formError }}</p>
         <div class="form-actions">
-          <button type="button" :disabled="saving" @click="closeDialog">完成</button>
+          <button type="button" :disabled="saving" @click="closeDialog">
+            {{ attachingExisting ? "取消" : "完成" }}
+          </button>
           <button type="button" class="primary" :disabled="saving || !attachRelease" @click="attach">
             关联
           </button>
