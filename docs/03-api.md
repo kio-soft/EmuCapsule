@@ -72,11 +72,12 @@
 | --- | --- | --- | --- | --- |
 | GET | `/api/roms` | 分页检索 | `q`、`platformId`、`sha1`、`crc32`、`gameId`、`releaseId`、`unattached`、`page`、`pageSize` | `id`、`platformId`、`fileName`、`fileNames`、`hasFile`、`size`、`md5`、`sha1`、`crc32` |
 | POST | `/api/roms` | 上传并登记 | `multipart`：`file`、`platformId`，可选 `fileName`、`notes` | Rom，含 `crc32`、`md5`、`sha1`、`storageKey` |
-| POST | `/api/roms/external` | 登记外部 ROM | `platformId`、`fileName`、`provider`、`url`，可选 `password`、`note`、`notes`、`size`、`crc32`、`md5`、`sha1` | Rom，`hasFile` 为 false，并带上新建的单文件 CloudLink |
-| POST | `/api/roms/scan` | 扫描仓库目录 | 无 | `scanned`、`missing`。`missing` 列出登记过仓库文件、但目录中已找不到该文件的 ROM |
+| POST | `/api/roms/external` | 登记外部 ROM | `platformId`、`fileName`、`provider`、`url`，可选 `password`、`note`、`notes`、`size`、`crc32`、`md5`、`sha1` | Rom，并带上新建的单文件 CloudLink |
+| POST | `/api/roms/import-scan` | 按扫描目录导入 ROM | `platformId` | `scanned`、`created`、`fileNamesAdded`、`skipped`、`failed` |
+| POST | `/api/roms/scan` | 检查缺失文件 | 无 | `scanned`、`missing`。`missing` 列出仓库文件或扫描路径都已找不到的 ROM |
 | GET | `/api/roms/:id` | ROM 详情 | — | Rom 字段，加所属 Release 摘要、单文件 CloudLink |
 | PATCH | `/api/roms/:id` | 改显示名或备注 | `fileName`、`notes` | Rom。不接受客户端改校验和 |
-| DELETE | `/api/roms/:id` | 删除记录 | — | 按引用计数决定是否删除字节 |
+| DELETE | `/api/roms/:id` | 删除记录 | — | 仓库副本按引用计数决定是否删除字节。扫描得到的记录不删除用户原文件 |
 | POST | `/api/roms/:id/file-names` | 添加文件名 | `fileName` | `fileNames`。追加到仓库根目录 `roms.json` 中该 MD5 的 `fileNames`；已存在时返回 `409`，错误码 `ROM_FILE_NAME_EXISTS` |
 | DELETE | `/api/roms/:id/file-names` | 删除单个文件名 | 查询参数 `fileName` | 从 `roms.json` 对应条目的 `fileNames` 移除；正在使用该名称的记录改用其余名称之一。最后一个文件名返回 `409`，错误码 `ROM_LAST_FILE_NAME` |
 | GET | `/api/roms/:id/content` | 下载文件 | — | 文件流。头里带 `Content-Length`、`X-Checksum-Crc32`、`X-Checksum-Md5`、`X-Checksum-Sha1` |
@@ -84,13 +85,17 @@
 | GET | `/api/roms/:id/checksums` | 读取校验信息 | — | `id`、`fileName`、`size`、`crc32`、`md5`、`sha1` |
 | GET | `/api/roms/:id/download-url` | 生成临时直链 | — | `url`、`contentPath`、`expiresAt`、`fileName`、`size`、`crc32`、`md5`、`sha1` |
 
-`fileNames` 列出该 ROM 当前的文件名以及 `roms.json` 中记录过的其他文件名。`unattached=true` 只返回没有关联任何发行的 ROM，不能与 `gameId` 或 `releaseId` 同时使用。删除 ROM 时，共用同一存储文件且没有关联发行、媒体和网盘链接的重复记录会一并删除；级联删除游戏并删除 ROM 时同样如此。
+`hasFile` 在仓库文件仍存在，或 `rom-paths.json` 中至少有一条仍存在的路径时为 true。`fileNames` 列出该 ROM 当前的文件名以及 `roms.json` 中记录过的其他文件名。只要记录有 MD5，就从 `roms.json` 读取这些名称，不要求有 `storageKey`。`unattached=true` 只返回没有关联任何发行的 ROM，不能与 `gameId` 或 `releaseId` 同时使用。删除 ROM 时，共用同一存储文件且没有关联发行、媒体和网盘链接的重复记录会一并删除；级联删除游戏并删除 ROM 时同样如此。扫描得到、没有 `storageKey` 的 Rom 只删除记录和路径索引，不删除用户原文件。
 
-相同 MD5 再次上传时复用字节，响应仍是调用者这次登记的 Rom 记录，并带 `deduplicated: true`，便于界面说明没有存两份文件。MD5 相同但 SHA-1 不同时返回 `409`，错误码 `STORAGE_MD5_CONFLICT`。
+`POST /api/roms` 仍把文件复制进仓库。相同 MD5 再次上传时复用字节，响应仍是调用者这次登记的 Rom 记录，并带 `deduplicated: true`，便于界面说明没有存两份文件。MD5 相同但 SHA-1 不同时返回 `409`，错误码 `STORAGE_MD5_CONFLICT`。桌面端不再提供上传入口。
 
-`POST /api/roms/external` 不接收文件。它新建一条没有 `storageKey` 的 Rom，并在同一事务里写入一条单文件网盘链接。`size` 省略时记为 `0`。`provider`、`url` 和提取码规则与 cloud-links 相同。这条记录随后可以像已上传的 ROM 一样关联到发行。
+`POST /api/roms/external` 不接收文件。它新建一条没有 `storageKey` 的 Rom，并在同一事务里写入一条单文件网盘链接。登记时若还没有仍存在的本地路径，`hasFile` 为 false。`size` 省略时记为 `0`。`provider`、`url` 和提取码规则与 cloud-links 相同。这条记录随后可以像其他 ROM 一样关联到发行。
 
-`POST /api/roms/scan` 扫描游戏仓库里的 `roms` 目录，对照所有带 `storageKey` 的 Rom。外部 ROM 没有仓库文件，不进入这次扫描。`scanned` 是检查过的记录数。`missing` 中每项包含 `id`、`platformId`、`platformName`、`fileName`、`fileNames`、`size`、`md5`、`sha1`、`crc32`、`storageKey`，以及所属发行摘要：`id`、`gameId`、`gameTitle`、`title`、`region`、`variantType`。扫描只报告结果，不自动删除记录。操作者确认后，仍用 `DELETE /api/roms/:id` 删除所选记录。
+`POST /api/roms/import-scan` 使用设置里已保存的 `romScanDirs`，按请求中的 `platformId` 递归扫描。普通文件直接计算校验和；zip 解到仓库临时目录后对包内文件计算 MD5，嵌套 zip 再解一层。zip 内文件名用包内文件名。每个 MD5 把仍存在的绝对路径写入 `rom-paths.json`，并按 MD5 更新 `roms.json`：目录中没有该 MD5 时追加 `crc32`、`md5`、`sha1`、`size`、`fileNames`；已有该 MD5 但文件名未记录时并入 `fileNames`。该平台已有相同 MD5 的 Rom 时只补路径和文件名；没有则新建一条 `storageKey` 为空的未关联 Rom。重复扫描不重复建记录。MD5 相同但 SHA-1 或大小不同的文件进入 `skipped`。损坏的 zip、rar、7z 进入 `failed`，不中断整次扫描。`skipped` 与 `failed` 的每一项包含路径和原因。扫描结束后删除临时解压文件，用户目录里的文件保持原样。`scanned` 是检查过的文件数，`created` 是新建 Rom 数，`fileNamesAdded` 是补记文件名的次数。未配置扫描目录时返回 `422`。未知平台返回 `404`，错误码 `PLATFORM_NOT_FOUND`。
+
+`POST /api/roms/scan` 检查缺失文件。带 `storageKey` 的 Rom 对照仓库里的文件。没有 `storageKey`、但 `rom-paths.json` 里记过路径的 Rom，在全部路径都找不到时也列入 `missing`。只有网盘链接、从未写入路径索引的外部 ROM 不进入这次检查。`scanned` 是检查过的记录数。`missing` 中每项包含 `id`、`platformId`、`platformName`、`fileName`、`fileNames`、`size`、`md5`、`sha1`、`crc32`、`storageKey`，以及所属发行摘要：`id`、`gameId`、`gameTitle`、`title`、`region`、`variantType`。没有存储键时 `storageKey` 为空。检查只报告结果，不自动删除记录。操作者确认后，仍用 `DELETE /api/roms/:id` 删除所选记录。
+
+增删文件名按 MD5 改 `roms.json`，扫描得到、没有仓库副本的 Rom 也可以操作。`GET /api/roms/:id/content` 与 `GET /api/roms/:id/download-url` 的取字节规则相同：有仓库 `storageKey` 且文件仍在时读仓库；否则从 `rom-paths.json` 取第一条仍存在的路径。路径是 zip 时，按记录的包内文件名解压后输出。仓库文件和扫描路径都读不到时返回 `404`，错误码 `FILE_NOT_FOUND`。
 
 ### ROM 下载与断点续传
 
@@ -102,7 +107,7 @@
 - 多段范围会被忽略，服务端返回完整文件。
 - 请求带 `If-Range` 且与当前 `ETag` 不一致时，返回完整文件。
 - 临时直链默认 15 分钟有效，由 `DOWNLOAD_URL_TTL_SECONDS` 控制。直链只能下载对应的 ROM，注销生成它的登录会话后失效。
-- 数据库记录存在但文件不存在时返回 `404`，错误码 `FILE_NOT_FOUND`。
+- 数据库记录存在，但仓库文件和扫描路径都读不到时返回 `404`，错误码 `FILE_NOT_FOUND`。
 
 ## media
 
@@ -191,10 +196,12 @@
 
 | 方法 | 路径 | 用途 | 请求 | 响应 |
 | --- | --- | --- | --- | --- |
-| GET | `/api/settings` | 读取服务端目录 | — | `libraryDir`、`defaultLibraryDir` |
-| PATCH | `/api/settings` | 修改游戏仓库目录 | `libraryDir` | 同上 |
+| GET | `/api/settings` | 读取服务端目录 | — | `libraryDir`、`defaultLibraryDir`、`romScanDirs` |
+| PATCH | `/api/settings` | 修改游戏仓库目录或扫描目录 | `libraryDir`、`romScanDirs` 的子集 | 同上 |
 
-`libraryDir` 必须是绝对路径。修改时服务端把当前仓库文件迁到新目录，新目录必须为空。新目录位于当前目录内部，或包含当前目录时，返回 `422`。
+`libraryDir` 必须是绝对路径。修改时服务端把当前仓库文件迁到新目录，新目录必须为空。新目录位于当前目录内部，或包含当前目录时，返回 `422`。`roms.json` 和 `rom-paths.json` 随仓库根目录一起迁移。
+
+`romScanDirs` 是扫描目录的绝对路径列表，可以为空数组。写入的每一项必须是已经存在的绝对目录，否则返回 `422`。`POST /api/roms/import-scan` 使用这份已保存的列表。
 
 ## auth
 
