@@ -12,7 +12,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { z } from "zod";
 import { ApiError } from "../../common/errors";
-import { parse, parsePatch } from "../../common/validation";
+import { parsePatch } from "../../common/validation";
 import { StorageService } from "../storage/storage.service";
 
 const libraryDir = z
@@ -23,16 +23,37 @@ const libraryDir = z
   .refine((value) => !value.includes("\u0000"), "不能包含空字符")
   .refine((value) => path.isAbsolute(value), "游戏仓库目录必须是绝对路径");
 
-const updateSchema = z.object({ libraryDir }).strict();
+const scanDir = z
+  .string()
+  .trim()
+  .min(1, "不能为空")
+  .max(1000, "长度不能超过 1000 个字符")
+  .refine((value) => !value.includes("\u0000"), "不能包含空字符");
+
+const updateSchema = z
+  .object({
+    libraryDir: libraryDir.optional(),
+    romScanDirs: z.array(scanDir).max(100, "扫描目录不能超过 100 个").optional(),
+  })
+  .strict();
 
 interface RuntimeSettings {
   libraryDir?: string;
+  romScanDirs?: unknown;
+}
+
+export interface SettingsDto {
+  libraryDir: string;
+  defaultLibraryDir: string;
+  romScanDirs: string[];
 }
 
 @Injectable()
 export class SettingsService implements OnModuleInit {
   private readonly file: string;
   private readonly defaultLibraryDir: string;
+  private savedLibraryDir: string | undefined;
+  private romScanDirs: string[] = [];
 
   constructor(
     private readonly storage: StorageService,
@@ -44,8 +65,10 @@ export class SettingsService implements OnModuleInit {
 
   async onModuleInit(): Promise<void> {
     const saved = await this.read();
+    this.romScanDirs = savedScanDirs(saved.romScanDirs);
     if (!saved.libraryDir) return;
     const next = path.resolve(saved.libraryDir);
+    this.savedLibraryDir = next;
     if (next === this.storage.libraryDirectory()) return;
     try {
       await fs.mkdir(next, { recursive: true });
@@ -55,21 +78,49 @@ export class SettingsService implements OnModuleInit {
     }
   }
 
-  current(): { libraryDir: string; defaultLibraryDir: string } {
+  current(): SettingsDto {
     return {
       libraryDir: this.storage.libraryDirectory(),
       defaultLibraryDir: this.defaultLibraryDir,
+      romScanDirs: [...this.romScanDirs],
     };
   }
 
-  async update(libraryDir: string): Promise<{ libraryDir: string; defaultLibraryDir: string }> {
-    const next = path.resolve(libraryDir);
-    const previous = this.storage.libraryDirectory();
-    await this.storage.relocateLibrary(next);
+  scanDirs(): string[] {
+    return [...this.romScanDirs];
+  }
+
+  async update(input: {
+    libraryDir?: string;
+    romScanDirs?: string[];
+  }): Promise<SettingsDto> {
+    const previousLibrary = this.storage.libraryDirectory();
+    const previousSavedLibrary = this.savedLibraryDir;
+    const previousScanDirs = this.romScanDirs;
+    let relocated = false;
+    const nextScanDirs =
+      input.romScanDirs !== undefined ? await assertScanDirs(input.romScanDirs) : undefined;
+
+    if (input.libraryDir !== undefined) {
+      const next = path.resolve(input.libraryDir);
+      await this.storage.relocateLibrary(next);
+      relocated = next !== previousLibrary;
+      this.savedLibraryDir = next;
+    }
+
+    if (nextScanDirs !== undefined) {
+      this.romScanDirs = nextScanDirs;
+    }
+
     try {
-      await this.write({ libraryDir: next });
+      await this.write({
+        ...(this.savedLibraryDir ? { libraryDir: this.savedLibraryDir } : {}),
+        romScanDirs: this.romScanDirs,
+      });
     } catch (error) {
-      await this.storage.relocateLibrary(previous);
+      this.savedLibraryDir = previousSavedLibrary;
+      this.romScanDirs = previousScanDirs;
+      if (relocated) await this.storage.relocateLibrary(previousLibrary);
       throw error;
     }
     return this.current();
@@ -93,25 +144,63 @@ export class SettingsService implements OnModuleInit {
   }
 }
 
+function savedScanDirs(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) =>
+    typeof item === "string" && item.trim() ? [path.resolve(item.trim())] : [],
+  );
+}
+
+async function assertScanDirs(dirs: string[]): Promise<string[]> {
+  const resolved: string[] = [];
+  const seen = new Set<string>();
+  for (const [index, raw] of dirs.entries()) {
+    const value = raw.trim();
+    if (!value || !path.isAbsolute(value)) {
+      throw new ApiError(422, "ROM_SCAN_DIR_INVALID", "扫描目录必须是已经存在的绝对目录", {
+        romScanDirs: { index, path: raw },
+      });
+    }
+    const next = path.resolve(value);
+    let stat;
+    try {
+      stat = await fs.stat(next);
+    } catch {
+      throw new ApiError(422, "ROM_SCAN_DIR_INVALID", "扫描目录必须是已经存在的绝对目录", {
+        romScanDirs: { index, path: next },
+      });
+    }
+    if (!stat.isDirectory()) {
+      throw new ApiError(422, "ROM_SCAN_DIR_INVALID", "扫描目录必须是已经存在的绝对目录", {
+        romScanDirs: { index, path: next },
+      });
+    }
+    if (seen.has(next)) continue;
+    seen.add(next);
+    resolved.push(next);
+  }
+  return resolved;
+}
+
 @Controller("settings")
 export class SettingsController {
   constructor(private readonly settings: SettingsService) {}
 
   @Get()
-  get(): { libraryDir: string; defaultLibraryDir: string } {
+  get(): SettingsDto {
     return this.settings.current();
   }
 
   @Patch()
-  async update(@Body() body: unknown): Promise<{ libraryDir: string; defaultLibraryDir: string }> {
-    parsePatch(updateSchema, body);
-    const input = parse(updateSchema, body);
-    return this.settings.update(input.libraryDir);
+  async update(@Body() body: unknown): Promise<SettingsDto> {
+    const input = parsePatch(updateSchema, body);
+    return this.settings.update(input);
   }
 }
 
 @Module({
   controllers: [SettingsController],
   providers: [SettingsService],
+  exports: [SettingsService],
 })
 export class SettingsModule {}

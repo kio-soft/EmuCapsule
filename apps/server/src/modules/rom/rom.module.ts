@@ -50,6 +50,7 @@ import {
 } from "../cloud-link/cloud-link.create";
 import { CloudLinkModule } from "../cloud-link/cloud-link.module";
 import { deleteUnattachedDuplicates, requirePlatform } from "../game/game.module";
+import { SettingsModule } from "../settings/settings.module";
 import { StorageCleanupService } from "../storage/storage-cleanup.service";
 import { isMd5RomKey, StorageService, type StoredObject } from "../storage/storage.service";
 import {
@@ -57,6 +58,7 @@ import {
   UploadInterceptor,
   type UploadedFile,
 } from "../storage/upload.interceptor";
+import { RomScanImportService, type RomScanImportResult } from "./rom-scan-import.service";
 import { RomStorageMigrationService } from "./rom-storage-migration.service";
 
 export const fileNameSchema = requiredText.refine(
@@ -139,6 +141,7 @@ export class RomController {
     private readonly auth: AuthService,
     private readonly config: ConfigService,
     private readonly cloudFiles: CloudLinkStorageService,
+    private readonly scanImport: RomScanImportService,
   ) {}
 
   @Get()
@@ -229,6 +232,13 @@ export class RomController {
       });
     }
     return paginated(items, total, page);
+  }
+
+  @Post("import-scan")
+  @HttpCode(200)
+  importScan(@Body() body: unknown): Promise<RomScanImportResult> {
+    const input = parse(z.object({ platformId: id }).strict(), body);
+    return this.scanImport.run(input.platformId);
   }
 
   @Post("scan")
@@ -597,8 +607,8 @@ function parseFileName(value: string): string {
 }
 
 @Module({
-  imports: [CloudLinkModule],
+  imports: [CloudLinkModule, SettingsModule],
   controllers: [RomController],
-  providers: [RomStorageMigrationService],
+  providers: [RomStorageMigrationService, RomScanImportService],
 })
 export class RomModule {}
