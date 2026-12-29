@@ -88,18 +88,28 @@ export abstract class StorageService {
     fileName: string,
     known: Partial<Checksums>,
   ): Promise<string | null>;
-  /** 把尚未记录的文件名追加到 ROM 目录的文件名列表，并确保校验清单格式正确。 */
+  /** 把各 ROM 目录里旧的校验清单、文件名和网盘链接合并到仓库根目录的 `roms.json`。 */
+  abstract migrateRomCatalog(): Promise<number>;
+  /** 把尚未记录的文件名追加到仓库目录的 ROM 清单，并确保校验信息完整。 */
   abstract recordRomFileNames(
     key: string,
     fileNames: string[],
     known?: Partial<Checksums>,
   ): Promise<void>;
+  /** 一次写入多份 ROM 的文件名和校验信息，避免逐条重写清单。 */
+  abstract recordRomCatalog(
+    entries: Array<{ key: string; fileNames: string[]; known?: Partial<Checksums> }>,
+  ): Promise<void>;
   /** 读取 ROM 目录中记录过的全部文件名。 */
   abstract readRomFileNames(key: string): Promise<string[]>;
   /** 从 ROM 目录的文件名列表中移除一个文件名。 */
   abstract removeRomFileName(key: string, fileName: string): Promise<void>;
-  /** 把该 ROM 文件对应的网盘链接写入目录内的单独文件。 */
+  /** 把该 ROM 文件对应的网盘链接写入仓库清单。 */
   abstract writeRomCloudLinks(key: string, links: StoredCloudLink[]): Promise<void>;
+  /** 一次写入多份 ROM 的网盘链接。 */
+  abstract writeRomCloudLinkCatalog(
+    entries: Array<{ key: string; links: StoredCloudLink[] }>,
+  ): Promise<void>;
   /** 读取 ROM 目录中保存的网盘链接。文件不存在时返回空列表。 */
   abstract readRomCloudLinks(key: string): Promise<StoredCloudLink[]>;
   abstract writeAt(key: string, input: StorageInput): Promise<Checksums>;

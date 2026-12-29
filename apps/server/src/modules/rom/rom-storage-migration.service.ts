@@ -16,10 +16,24 @@ export class RomStorageMigrationService implements OnApplicationBootstrap {
 
   async onApplicationBootstrap(): Promise<void> {
     try {
+      const collected = await this.storage.migrateRomCatalog();
+      if (collected > 0) this.logger.log(`已把 ${collected} 个 ROM 目录的分散记录合并到 roms.json`);
+    } catch (error) {
+      this.logger.error(`无法合并 ROM 目录记录: ${message(error)}`);
+    }
+    try {
       const rows = await this.prisma.rom.findMany({
         where: { storageKey: { startsWith: "roms/" } },
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-        select: { storageKey: true, fileName: true, size: true, crc32: true, md5: true, sha1: true },
+        select: {
+          storageKey: true,
+          fileName: true,
+          size: true,
+          crc32: true,
+          md5: true,
+          sha1: true,
+          releases: { select: { release: { select: { title: true } } } },
+        },
       });
       const legacy = new Map<string, (typeof rows)[number]>();
       for (const row of rows) {
@@ -59,22 +73,35 @@ export class RomStorageMigrationService implements OnApplicationBootstrap {
         if (group) group.push(row);
         else groups.set(key, [row]);
       }
-      for (const [key, group] of groups) {
-        const first = group[0]!;
-        try {
-          await this.storage.recordRomFileNames(
-            key,
-            group.map((row) => row.fileName),
-            {
-              size: Number(first.size),
-              crc32: first.crc32 ?? undefined,
-              md5: first.md5 ?? undefined,
-              sha1: first.sha1 ?? undefined,
-            },
-          );
-        } catch (error) {
-          this.logger.error(`无法记录 ROM 文件名 ${key}: ${message(error)}`);
-        }
+      try {
+        await this.storage.recordRomCatalog(
+          [...groups.entries()].map(([key, group]) => {
+            const first = group[0]!;
+            const extension = /\.[A-Za-z0-9]{1,10}$/.exec(first.fileName)?.[0] ?? "";
+            const fileNames = [
+              ...group.map((row) => row.fileName),
+              ...group.flatMap((row) =>
+                row.releases.map((link) =>
+                  extension && !link.release.title.toLowerCase().endsWith(extension.toLowerCase())
+                    ? `${link.release.title}${extension}`
+                    : link.release.title,
+                ),
+              ),
+            ];
+            return {
+              key,
+              fileNames,
+              known: {
+                size: Number(first.size),
+                crc32: first.crc32 ?? undefined,
+                md5: first.md5 ?? undefined,
+                sha1: first.sha1 ?? undefined,
+              },
+            };
+          }),
+        );
+      } catch (error) {
+        this.logger.error(`无法记录 ROM 文件名: ${message(error)}`);
       }
     } catch (error) {
       this.logger.warn(`跳过 ROM 存储迁移: ${message(error)}`);

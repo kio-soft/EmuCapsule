@@ -77,14 +77,14 @@
 | GET | `/api/roms/:id` | ROM 详情 | — | Rom 字段，加所属 Release 摘要、单文件 CloudLink |
 | PATCH | `/api/roms/:id` | 改显示名或备注 | `fileName`、`notes` | Rom。不接受客户端改校验和 |
 | DELETE | `/api/roms/:id` | 删除记录 | — | 按引用计数决定是否删除字节 |
-| POST | `/api/roms/:id/file-names` | 添加文件名 | `fileName` | `fileNames`。追加到 `filenames.txt`；已存在时返回 `409`，错误码 `ROM_FILE_NAME_EXISTS` |
-| DELETE | `/api/roms/:id/file-names` | 删除单个文件名 | 查询参数 `fileName` | 从 `filenames.txt` 移除；正在使用该名称的记录改用其余名称之一。最后一个文件名返回 `409`，错误码 `ROM_LAST_FILE_NAME` |
+| POST | `/api/roms/:id/file-names` | 添加文件名 | `fileName` | `fileNames`。追加到仓库根目录 `roms.json` 中该 MD5 的 `fileNames`；已存在时返回 `409`，错误码 `ROM_FILE_NAME_EXISTS` |
+| DELETE | `/api/roms/:id/file-names` | 删除单个文件名 | 查询参数 `fileName` | 从 `roms.json` 对应条目的 `fileNames` 移除；正在使用该名称的记录改用其余名称之一。最后一个文件名返回 `409`，错误码 `ROM_LAST_FILE_NAME` |
 | GET | `/api/roms/:id/content` | 下载文件 | — | 文件流。头里带 `Content-Length`、`X-Checksum-Crc32`、`X-Checksum-Md5`、`X-Checksum-Sha1` |
 
 | GET | `/api/roms/:id/checksums` | 读取校验信息 | — | `id`、`fileName`、`size`、`crc32`、`md5`、`sha1` |
 | GET | `/api/roms/:id/download-url` | 生成临时直链 | — | `url`、`contentPath`、`expiresAt`、`fileName`、`size`、`crc32`、`md5`、`sha1` |
 
-`fileNames` 列出该 ROM 当前的文件名以及 `filenames.txt` 中记录过的其他文件名。`unattached=true` 只返回没有关联任何发行的 ROM，不能与 `gameId` 或 `releaseId` 同时使用。删除 ROM 时，共用同一存储文件且没有关联发行、媒体和网盘链接的重复记录会一并删除；级联删除游戏并删除 ROM 时同样如此。
+`fileNames` 列出该 ROM 当前的文件名以及 `roms.json` 中记录过的其他文件名。`unattached=true` 只返回没有关联任何发行的 ROM，不能与 `gameId` 或 `releaseId` 同时使用。删除 ROM 时，共用同一存储文件且没有关联发行、媒体和网盘链接的重复记录会一并删除；级联删除游戏并删除 ROM 时同样如此。
 
 相同 MD5 再次上传时复用字节，响应仍是调用者这次登记的 Rom 记录，并带 `deduplicated: true`，便于界面说明没有存两份文件。MD5 相同但 SHA-1 不同时返回 `409`，错误码 `STORAGE_MD5_CONFLICT`。
 

@@ -50,12 +50,37 @@ export class CloudLinkStorageService {
   async syncAll(): Promise<void> {
     const roms = await this.prisma.rom.findMany({
       where: { storageKey: { not: null } },
-      select: { storageKey: true },
-      distinct: ["storageKey"],
+      select: { id: true, storageKey: true, md5: true },
     });
+    const byKey = new Map<string, string[]>();
     for (const rom of roms) {
-      if (rom.storageKey) await this.syncStorageKey(rom.storageKey);
+      if (!rom.storageKey || !isMd5RomKey(rom.storageKey)) continue;
+      const ids = byKey.get(rom.storageKey) ?? [];
+      ids.push(rom.id);
+      byKey.set(rom.storageKey, ids);
     }
+    const links = roms.length
+      ? await this.prisma.cloudLink.findMany({
+          where: { romId: { in: roms.map((rom) => rom.id) } },
+          orderBy: [{ isPrimary: "desc" }, { provider: "asc" }, { url: "asc" }, { id: "asc" }],
+        })
+      : [];
+    const linksByRom = new Map<string, typeof links>();
+    for (const link of links) {
+      if (!link.romId) continue;
+      const list = linksByRom.get(link.romId) ?? [];
+      list.push(link);
+      linksByRom.set(link.romId, list);
+    }
+    const entries = [];
+    for (const [storageKey, ids] of byKey) {
+      if (!(await this.storage.exists(storageKey))) continue;
+      entries.push({
+        key: storageKey,
+        links: mergeLinks(ids.flatMap((id) => linksByRom.get(id) ?? [])),
+      });
+    }
+    await this.storage.writeRomCloudLinkCatalog(entries);
   }
 }
 

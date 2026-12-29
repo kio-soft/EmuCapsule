@@ -33,15 +33,28 @@ const CRC_TABLE = (() => {
   return table;
 })();
 
-/** ROM 目录内记录校验和的文件。 */
+/** 游戏仓库根目录里集中记录 ROM 校验和、文件名和网盘链接的文件。 */
+export const ROM_CATALOG = "roms.json";
+/** 旧布局：ROM 目录内记录校验和的文件。 */
 export const ROM_MANIFEST = "checksums.json";
-/** ROM 目录内记录对应文件名的文件，每行一个。 */
+/** 旧布局：ROM 目录内记录对应文件名的文件，每行一个。 */
 export const ROM_FILE_NAMES = "filenames.txt";
-/** ROM 目录内记录单文件网盘链接的文件。 */
+/** 旧布局：ROM 目录内记录单文件网盘链接的文件。 */
 export const ROM_CLOUD_LINKS = "cloud-links.json";
 
 export type RomManifest = Checksums;
 type StoredManifest = Partial<RomManifest> & { fileName?: unknown };
+
+interface RomCatalogEntry {
+  crc32?: string;
+  md5?: string;
+  sha1?: string;
+  size?: number;
+  fileNames: string[];
+  cloudLinks: StoredCloudLink[];
+}
+
+type RomCatalog = Record<string, RomCatalogEntry>;
 
 /** 兼容尚未迁移、仍以原文件名存放的 ROM 存储键。 */
 function isRomFileName(name: string): boolean {
@@ -77,6 +90,7 @@ export class LocalStorageService extends StorageService {
   private root: string;
   private temp: string;
   private chain: Promise<void> = Promise.resolve();
+  private catalog: RomCatalog | null = null;
 
   constructor(root: string) {
     super();
@@ -91,6 +105,7 @@ export class LocalStorageService extends StorageService {
   useLibrary(directory: string): void {
     this.root = path.resolve(directory);
     this.temp = path.join(this.root, ".tmp");
+    this.catalog = null;
   }
 
   private exclusive<T>(action: () => Promise<T>): Promise<T> {
@@ -143,6 +158,8 @@ export class LocalStorageService extends StorageService {
 
     this.root = next;
     this.temp = path.join(this.root, ".tmp");
+    this.catalog = null;
+    await this.migrateRomCatalogNow();
   }
 
   private resolve(key: string): string {
@@ -250,16 +267,15 @@ export class LocalStorageService extends StorageService {
       const existing = await this.findMd5Rom(staged.md5);
       const key = existing ?? romStorageKey(staged.md5, fileName);
       const destination = this.resolve(key);
-      const directory = path.dirname(destination);
       const names = fileName ? [fileName] : [];
       if (existing) {
-        const manifest = await this.ensureSameRom(destination, staged);
-        await this.syncRomMetadata(directory, names, checksums(staged), manifest);
+        await this.ensureSameRom(destination, staged);
+        await this.syncRomMetadata(staged.md5, names, checksums(staged));
         await fs.rm(source, { force: true });
         return { ...checksums(staged), storageKey: key, deduplicated: true };
       }
-      await fs.mkdir(directory, { recursive: true });
-      await this.syncRomMetadata(directory, names, checksums(staged));
+      await fs.mkdir(path.dirname(destination), { recursive: true });
+      await this.syncRomMetadata(staged.md5, names, checksums(staged));
       await fs.rename(source, destination);
       return { ...checksums(staged), storageKey: key, deduplicated: false };
     }
@@ -341,7 +357,95 @@ export class LocalStorageService extends StorageService {
     return file ? `${key}/${file}` : null;
   }
 
-  private async readManifest(directory: string): Promise<StoredManifest | null> {
+  private md5FromKey(key: string): string | null {
+    if (!isMd5RomKey(key)) return null;
+    return key.split("/")[2] ?? null;
+  }
+
+  private catalogFile(): string {
+    return path.join(this.root, ROM_CATALOG);
+  }
+
+  private emptyEntry(md5: string): RomCatalogEntry {
+    return { md5, fileNames: [], cloudLinks: [] };
+  }
+
+  private normalizeCloudLinks(value: unknown): StoredCloudLink[] {
+    if (!Array.isArray(value)) return [];
+    return value.flatMap((item) => {
+      if (!item || typeof item !== "object") return [];
+      const link = item as Partial<StoredCloudLink>;
+      if (typeof link.provider !== "string" || typeof link.url !== "string") return [];
+      return [
+        {
+          provider: link.provider,
+          url: link.url,
+          password: typeof link.password === "string" ? link.password : null,
+          isPrimary: link.isPrimary === true,
+          note: typeof link.note === "string" ? link.note : null,
+        },
+      ];
+    });
+  }
+
+  private normalizeEntry(md5: string, value: unknown): RomCatalogEntry {
+    const entry = value && typeof value === "object" ? (value as Partial<RomCatalogEntry> & { fileName?: unknown }) : {};
+    const fileNames = Array.isArray(entry.fileNames)
+      ? entry.fileNames.filter((name): name is string => typeof name === "string" && name.trim().length > 0)
+      : [];
+    if (typeof entry.fileName === "string" && entry.fileName.trim() && !fileNames.includes(entry.fileName)) {
+      fileNames.unshift(entry.fileName);
+    }
+    return {
+      crc32: typeof entry.crc32 === "string" ? entry.crc32 : undefined,
+      md5,
+      sha1: typeof entry.sha1 === "string" ? entry.sha1 : undefined,
+      size: typeof entry.size === "number" ? entry.size : undefined,
+      fileNames: [...new Set(fileNames)],
+      cloudLinks: this.normalizeCloudLinks(entry.cloudLinks),
+    };
+  }
+
+  private async loadCatalog(): Promise<RomCatalog> {
+    if (this.catalog) return this.catalog;
+    try {
+      const parsed: unknown = JSON.parse(await fs.readFile(this.catalogFile(), "utf8"));
+      const catalog: RomCatalog = {};
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        for (const [md5, value] of Object.entries(parsed as Record<string, unknown>)) {
+          if (!/^[a-f0-9]{32}$/.test(md5)) continue;
+          catalog[md5] = this.normalizeEntry(md5, value);
+        }
+      }
+      this.catalog = catalog;
+      return catalog;
+    } catch (error) {
+      if (errorCode(error) === "ENOENT") {
+        this.catalog = {};
+        return this.catalog;
+      }
+      throw error;
+    }
+  }
+
+  private async saveCatalog(catalog: RomCatalog): Promise<void> {
+    const ordered: RomCatalog = {};
+    for (const md5 of Object.keys(catalog).sort()) {
+      ordered[md5] = this.normalizeEntry(md5, catalog[md5]);
+    }
+    await fs.mkdir(this.root, { recursive: true });
+    await fs.mkdir(this.temp, { recursive: true });
+    const temp = path.join(this.temp, randomUUID());
+    try {
+      await fs.writeFile(temp, `${JSON.stringify(ordered, null, 2)}\n`, { flag: "wx" });
+      await replaceFile(temp, this.catalogFile());
+      this.catalog = ordered;
+    } finally {
+      await fs.rm(temp, { force: true });
+    }
+  }
+
+  private async readSidecarManifest(directory: string): Promise<StoredManifest | null> {
     try {
       const manifest: unknown = JSON.parse(
         await fs.readFile(path.join(directory, ROM_MANIFEST), "utf8"),
@@ -352,12 +456,25 @@ export class LocalStorageService extends StorageService {
     }
   }
 
+  private async readManifest(md5: string, directory?: string): Promise<StoredManifest | null> {
+    const catalog = await this.loadCatalog();
+    const entry = catalog[md5];
+    if (entry && (entry.crc32 || entry.sha1 || typeof entry.size === "number")) {
+      return {
+        crc32: entry.crc32,
+        md5: entry.md5,
+        sha1: entry.sha1,
+        size: entry.size,
+      };
+    }
+    return directory ? this.readSidecarManifest(directory) : null;
+  }
+
   /** MD5 相同但内容不同时拒绝复用，避免把两份文件当成同一份。 */
-  private async ensureSameRom(
-    file: string,
-    expected: Checksums,
-  ): Promise<StoredManifest | null> {
-    const manifest = await this.readManifest(path.dirname(file));
+  private async ensureSameRom(file: string, expected: Checksums): Promise<void> {
+    const directory = path.dirname(file);
+    const md5 = path.basename(directory);
+    const manifest = await this.readManifest(md5, directory);
     const actual =
       typeof manifest?.sha1 === "string" && typeof manifest.size === "number"
         ? { sha1: manifest.sha1, size: manifest.size }
@@ -365,7 +482,6 @@ export class LocalStorageService extends StorageService {
     if (actual.sha1 !== expected.sha1 || actual.size !== expected.size) {
       throw new ApiError(409, "STORAGE_MD5_CONFLICT", "已有 MD5 相同但内容不同的 ROM 文件");
     }
-    return manifest;
   }
 
   recordRomFileNames(
@@ -376,9 +492,8 @@ export class LocalStorageService extends StorageService {
     return this.exclusive(async () => {
       if (!isMd5RomKey(key) || !(await this.existsNow(key))) return;
       const file = this.resolve(key);
-      const directory = path.dirname(file);
-      const manifest = await this.readManifest(directory);
-      const md5 = path.basename(directory);
+      const md5 = this.md5FromKey(key)!;
+      const manifest = await this.readManifest(md5, path.dirname(file));
       const complete = (value: Partial<Checksums> | null): value is Checksums =>
         Boolean(value?.crc32 && value.sha1 && value.md5 === md5 && typeof value.size === "number");
       const value = complete(manifest)
@@ -386,152 +501,218 @@ export class LocalStorageService extends StorageService {
         : complete(known)
           ? checksums(known)
           : await hashFile(file);
-      await this.syncRomMetadata(directory, fileNames, value, manifest);
+      await this.syncRomMetadata(md5, fileNames, value);
     });
   }
 
+  recordRomCatalog(
+    entries: Array<{ key: string; fileNames: string[]; known?: Partial<Checksums> }>,
+  ): Promise<void> {
+    return this.exclusive(async () => {
+      const catalog = await this.loadCatalog();
+      let changed = false;
+      for (const entry of entries) {
+        if (!isMd5RomKey(entry.key) || !(await this.existsNow(entry.key))) continue;
+        const file = this.resolve(entry.key);
+        const md5 = this.md5FromKey(entry.key)!;
+        const manifest = catalog[md5] ?? (await this.readManifest(md5, path.dirname(file)));
+        const complete = (value: Partial<Checksums> | StoredManifest | null): value is Checksums =>
+          Boolean(value?.crc32 && value.sha1 && (!value.md5 || value.md5 === md5) && typeof value.size === "number");
+        const known = entry.known ?? {};
+        const value = complete(manifest)
+          ? checksums({ ...manifest, md5 })
+          : complete(known)
+            ? checksums({ ...known, md5 } as Checksums)
+            : await hashFile(file);
+        const current = catalog[md5] ?? this.emptyEntry(md5);
+        const fileNames = this.mergeFileNames(current.fileNames, entry.fileNames);
+        if (
+          current.crc32 === value.crc32 &&
+          current.sha1 === value.sha1 &&
+          current.size === value.size &&
+          fileNames.length === current.fileNames.length
+        ) {
+          continue;
+        }
+        catalog[md5] = {
+          crc32: value.crc32,
+          md5: value.md5,
+          sha1: value.sha1,
+          size: value.size,
+          fileNames,
+          cloudLinks: current.cloudLinks,
+        };
+        changed = true;
+      }
+      if (changed) await this.saveCatalog(catalog);
+    });
+  }
+
+  private mergeFileNames(current: string[], fileNames: string[]): string[] {
+    const names = [...current];
+    const seen = new Set(current);
+    for (const raw of fileNames) {
+      const name = raw.replace(/[\r\n]+/g, " ").trim();
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      names.push(name);
+    }
+    return names;
+  }
+
   private async syncRomMetadata(
-    directory: string,
+    md5: string,
     fileNames: string[],
     value: Checksums,
-    manifest?: StoredManifest | null,
   ): Promise<void> {
-    const current = manifest === undefined ? await this.readManifest(directory) : manifest;
-    const legacyName = typeof current?.fileName === "string" ? [current.fileName] : [];
-    await this.appendFileNames(directory, [...legacyName, ...fileNames]);
-    if (
-      !current ||
-      "fileName" in current ||
-      current.crc32 !== value.crc32 ||
-      current.md5 !== value.md5 ||
-      current.sha1 !== value.sha1 ||
-      current.size !== value.size
-    ) {
-      await this.writeManifest(directory, value);
-    }
+    const catalog = await this.loadCatalog();
+    const current = catalog[md5] ?? this.emptyEntry(md5);
+    catalog[md5] = {
+      crc32: value.crc32,
+      md5: value.md5,
+      sha1: value.sha1,
+      size: value.size,
+      fileNames: this.mergeFileNames(current.fileNames, fileNames),
+      cloudLinks: current.cloudLinks,
+    };
+    await this.saveCatalog(catalog);
   }
 
   readRomFileNames(key: string): Promise<string[]> {
     return this.exclusive(async () => {
-      if (!isMd5RomKey(key)) return [];
-      const file = path.join(path.dirname(this.resolve(key)), ROM_FILE_NAMES);
-      const content = await fs.readFile(file, "utf8").catch((error: unknown) => {
-        if (errorCode(error) === "ENOENT") return "";
-        throw error;
-      });
-      return [...new Set(content.split(/\r?\n/).filter(Boolean))];
+      const md5 = this.md5FromKey(key);
+      if (!md5) return [];
+      const catalog = await this.loadCatalog();
+      return [...(catalog[md5]?.fileNames ?? [])];
     });
   }
 
   removeRomFileName(key: string, fileName: string): Promise<void> {
     return this.exclusive(async () => {
-      if (!isMd5RomKey(key)) return;
-      const file = path.join(path.dirname(this.resolve(key)), ROM_FILE_NAMES);
-      const content = await fs.readFile(file, "utf8").catch((error: unknown) => {
-        if (errorCode(error) === "ENOENT") return "";
-        throw error;
-      });
-      const names = content.split(/\r?\n/).filter(Boolean);
-      const kept = names.filter((name) => name !== fileName);
-      if (kept.length === names.length) return;
-      await fs.mkdir(this.temp, { recursive: true });
-      const temp = path.join(this.temp, randomUUID());
-      try {
-        await fs.writeFile(temp, kept.map((name) => `${name}\n`).join(""), { flag: "wx" });
-        await fs.rename(temp, file);
-      } finally {
-        await fs.rm(temp, { force: true });
-      }
+      const md5 = this.md5FromKey(key);
+      if (!md5) return;
+      const catalog = await this.loadCatalog();
+      const current = catalog[md5];
+      if (!current) return;
+      const kept = current.fileNames.filter((name) => name !== fileName);
+      if (kept.length === current.fileNames.length) return;
+      catalog[md5] = { ...current, fileNames: kept };
+      await this.saveCatalog(catalog);
     });
-  }
-
-  private async appendFileNames(directory: string, fileNames: string[]): Promise<void> {
-    const file = path.join(directory, ROM_FILE_NAMES);
-    const content = await fs.readFile(file, "utf8").catch((error: unknown) => {
-      if (errorCode(error) === "ENOENT") return "";
-      throw error;
-    });
-    const seen = new Set(content.split(/\r?\n/).filter(Boolean));
-    const added: string[] = [];
-    for (const raw of fileNames) {
-      const name = raw.replace(/[\r\n]+/g, " ").trim();
-      if (!name || seen.has(name)) continue;
-      seen.add(name);
-      added.push(name);
-    }
-    if (added.length === 0) return;
-    const separator = content && !content.endsWith("\n") ? "\n" : "";
-    await fs.appendFile(file, `${separator}${added.join("\n")}\n`, "utf8");
   }
 
   writeRomCloudLinks(key: string, links: StoredCloudLink[]): Promise<void> {
+    return this.writeRomCloudLinkCatalog([{ key, links }]);
+  }
+
+  writeRomCloudLinkCatalog(
+    entries: Array<{ key: string; links: StoredCloudLink[] }>,
+  ): Promise<void> {
     return this.exclusive(async () => {
-      if (!isMd5RomKey(key) || !(await this.existsNow(key))) return;
-      const directory = path.dirname(this.resolve(key));
-      const payload = links.map((link) => ({
-        provider: link.provider,
-        url: link.url,
-        password: link.password,
-        isPrimary: link.isPrimary,
-        note: link.note,
-      }));
-      await fs.mkdir(this.temp, { recursive: true });
-      const temp = path.join(this.temp, randomUUID());
-      try {
-        await fs.writeFile(temp, `${JSON.stringify(payload, null, 2)}\n`, { flag: "wx" });
-        await fs.rename(temp, path.join(directory, ROM_CLOUD_LINKS));
-      } finally {
-        await fs.rm(temp, { force: true });
+      const catalog = await this.loadCatalog();
+      let changed = false;
+      for (const entry of entries) {
+        const md5 = this.md5FromKey(entry.key);
+        if (!md5 || !(await this.existsNow(entry.key))) continue;
+        const current = catalog[md5] ?? this.emptyEntry(md5);
+        const cloudLinks = this.normalizeCloudLinks(entry.links);
+        if (JSON.stringify(current.cloudLinks) === JSON.stringify(cloudLinks) && catalog[md5]) {
+          continue;
+        }
+        catalog[md5] = { ...current, cloudLinks };
+        changed = true;
       }
+      if (changed) await this.saveCatalog(catalog);
     });
   }
 
   readRomCloudLinks(key: string): Promise<StoredCloudLink[]> {
     return this.exclusive(async () => {
-      if (!isMd5RomKey(key)) return [];
-      try {
-        const parsed: unknown = JSON.parse(
-          await fs.readFile(path.join(path.dirname(this.resolve(key)), ROM_CLOUD_LINKS), "utf8"),
-        );
-        if (!Array.isArray(parsed)) return [];
-        return parsed.flatMap((item) => {
-          if (!item || typeof item !== "object") return [];
-          const link = item as Partial<StoredCloudLink>;
-          if (typeof link.provider !== "string" || typeof link.url !== "string") return [];
-          return [
-            {
-              provider: link.provider,
-              url: link.url,
-              password: typeof link.password === "string" ? link.password : null,
-              isPrimary: link.isPrimary === true,
-              note: typeof link.note === "string" ? link.note : null,
-            },
-          ];
-        });
-      } catch (error) {
-        if (errorCode(error) === "ENOENT") return [];
-        throw error;
-      }
+      const md5 = this.md5FromKey(key);
+      if (!md5) return [];
+      const catalog = await this.loadCatalog();
+      return [...(catalog[md5]?.cloudLinks ?? [])];
     });
   }
 
-  private async writeManifest(directory: string, value: Checksums): Promise<void> {
-    const manifest: RomManifest = {
-      crc32: value.crc32,
-      md5: value.md5,
-      sha1: value.sha1,
-      size: value.size,
-    };
-    await fs.mkdir(this.temp, { recursive: true });
-    const temp = path.join(this.temp, randomUUID());
-    try {
-      await fs.writeFile(temp, `${JSON.stringify(manifest, null, 2)}\n`, {
-        flag: "wx",
-      });
-      await fs.rename(temp, path.join(directory, ROM_MANIFEST));
-    } finally {
-      await fs.rm(temp, { force: true });
+  migrateRomCatalog(): Promise<number> {
+    return this.exclusive(() => this.migrateRomCatalogNow());
+  }
+
+  private async migrateRomCatalogNow(): Promise<number> {
+    const catalog = await this.loadCatalog();
+    const root = path.join(this.root, "roms");
+    let collected = 0;
+    let changed = false;
+    const shards = await fs.readdir(root, { withFileTypes: true }).catch((error: unknown) => {
+      if (errorCode(error) === "ENOENT") return [];
+      throw error;
+    });
+    for (const shard of shards) {
+      if (!shard.isDirectory()) continue;
+      const shardPath = path.join(root, shard.name);
+      const entries = await fs.readdir(shardPath, { withFileTypes: true }).catch(() => []);
+      for (const entry of entries) {
+        if (!entry.isDirectory() || !/^[a-f0-9]{32}$/.test(entry.name)) continue;
+        const md5 = entry.name;
+        const directory = path.join(shardPath, md5);
+        const sidecarManifest = await this.readSidecarManifest(directory);
+        const sidecarNames = await fs
+          .readFile(path.join(directory, ROM_FILE_NAMES), "utf8")
+          .then((content) => content.split(/\r?\n/).filter(Boolean))
+          .catch((error: unknown) => {
+            if (errorCode(error) === "ENOENT") return [] as string[];
+            throw error;
+          });
+        const sidecarLinks = await fs
+          .readFile(path.join(directory, ROM_CLOUD_LINKS), "utf8")
+          .then((content) => this.normalizeCloudLinks(JSON.parse(content) as unknown))
+          .catch((error: unknown) => {
+            if (errorCode(error) === "ENOENT") return [] as StoredCloudLink[];
+            throw error;
+          });
+        const hadSidecar =
+          sidecarManifest !== null ||
+          sidecarNames.length > 0 ||
+          (await fs
+            .stat(path.join(directory, ROM_CLOUD_LINKS))
+            .then(() => true)
+            .catch(() => false));
+        if (!hadSidecar) continue;
+
+        const current = catalog[md5] ?? this.emptyEntry(md5);
+        const names = this.mergeFileNames(current.fileNames, [
+          ...(typeof sidecarManifest?.fileName === "string" ? [sidecarManifest.fileName] : []),
+          ...sidecarNames,
+        ]);
+        catalog[md5] = {
+          crc32: current.crc32 ?? (typeof sidecarManifest?.crc32 === "string" ? sidecarManifest.crc32 : undefined),
+          md5,
+          sha1: current.sha1 ?? (typeof sidecarManifest?.sha1 === "string" ? sidecarManifest.sha1 : undefined),
+          size: current.size ?? (typeof sidecarManifest?.size === "number" ? sidecarManifest.size : undefined),
+          fileNames: names,
+          cloudLinks: current.cloudLinks.length > 0 ? current.cloudLinks : sidecarLinks,
+        };
+        collected += 1;
+        changed = true;
+      }
     }
+    if (changed) {
+      await this.saveCatalog(catalog);
+      for (const shard of shards) {
+        if (!shard.isDirectory()) continue;
+        const shardPath = path.join(this.root, "roms", shard.name);
+        const entries = await fs.readdir(shardPath, { withFileTypes: true }).catch(() => []);
+        for (const entry of entries) {
+          if (!entry.isDirectory() || !/^[a-f0-9]{32}$/.test(entry.name)) continue;
+          const directory = path.join(shardPath, entry.name);
+          await fs.rm(path.join(directory, ROM_MANIFEST), { force: true });
+          await fs.rm(path.join(directory, ROM_FILE_NAMES), { force: true });
+          await fs.rm(path.join(directory, ROM_CLOUD_LINKS), { force: true });
+        }
+      }
+    }
+    return collected;
   }
 
   migrateLegacyRom(
@@ -558,12 +739,17 @@ export class LocalStorageService extends StorageService {
       const file = this.resolve(next);
       if (next !== current) await fs.rename(this.resolve(current), file);
       const directory = path.dirname(file);
-      const manifest = await this.readManifest(directory);
+      const manifest = await this.readManifest(md5, directory);
       const value =
         known.crc32 && known.sha1 && known.md5 === md5
           ? { size: (await fs.stat(file)).size, crc32: known.crc32, md5, sha1: known.sha1 }
-          : await hashFile(file);
-      await this.syncRomMetadata(directory, [fileName], value, manifest);
+          : completeChecksums(manifest, md5) ?? (await hashFile(file));
+      const names =
+        typeof manifest?.fileName === "string" ? [manifest.fileName, fileName] : [fileName];
+      await this.syncRomMetadata(md5, names, value);
+      await fs.rm(path.join(directory, ROM_MANIFEST), { force: true });
+      await fs.rm(path.join(directory, ROM_FILE_NAMES), { force: true });
+      await fs.rm(path.join(directory, ROM_CLOUD_LINKS), { force: true });
       return next;
     }
     const legacyKey = key.split("/").slice(0, 3).join("/");
@@ -581,7 +767,7 @@ export class LocalStorageService extends StorageService {
       if (moved) {
         const destination = this.resolve(moved);
         const value = await hashFile(destination);
-        await this.syncRomMetadata(path.dirname(destination), [fileName], value);
+        await this.syncRomMetadata(path.basename(path.dirname(destination)), [fileName], value);
         await this.removeLegacyDir(legacyPath);
       }
       return moved;
@@ -602,18 +788,18 @@ export class LocalStorageService extends StorageService {
     const destination = this.resolve(next);
     const directory = path.dirname(destination);
 
-    const legacyManifest = sourceKey === legacyKey ? null : await this.readManifest(legacyPath);
+    const legacyManifest = sourceKey === legacyKey ? null : await this.readSidecarManifest(legacyPath);
     const names =
       typeof legacyManifest?.fileName === "string"
         ? [legacyManifest.fileName, fileName]
         : [fileName];
     if (existing) {
-      const manifest = await this.ensureSameRom(destination, value);
-      await this.syncRomMetadata(directory, names, value, manifest);
+      await this.ensureSameRom(destination, value);
+      await this.syncRomMetadata(value.md5, names, value);
       await fs.rm(source, { force: true });
     } else {
       await fs.mkdir(directory, { recursive: true });
-      await this.syncRomMetadata(directory, names, value);
+      await this.syncRomMetadata(value.md5, names, value);
       await fs.rename(source, destination);
     }
     await this.removeLegacyDir(legacyPath);
@@ -634,7 +820,7 @@ export class LocalStorageService extends StorageService {
     const matches = async (key: string): Promise<boolean> => {
       if (!(await this.existsNow(key))) return false;
       const file = this.resolve(key);
-      const manifest = await this.readManifest(path.dirname(file));
+      const manifest = await this.readManifest(path.basename(path.dirname(file)), path.dirname(file));
       const actual = typeof manifest?.sha1 === "string" ? manifest.sha1 : (await hashFile(file)).sha1;
       return actual === sha1;
     };
@@ -722,6 +908,14 @@ export class LocalStorageService extends StorageService {
       if (isMd5RomKey(key)) {
         await fs.rm(path.join(directory, ROM_FILE_NAMES), { force: true });
         await fs.rm(path.join(directory, ROM_CLOUD_LINKS), { force: true });
+        const md5 = this.md5FromKey(key);
+        if (md5) {
+          const catalog = await this.loadCatalog();
+          if (catalog[md5]) {
+            delete catalog[md5];
+            await this.saveCatalog(catalog);
+          }
+        }
       }
       await removeEmptyDir(directory);
       await removeEmptyDir(path.dirname(directory));
@@ -827,6 +1021,17 @@ export class LocalStorageService extends StorageService {
   }
 }
 
+async function replaceFile(from: string, to: string): Promise<void> {
+  try {
+    await fs.rename(from, to);
+  } catch (error) {
+    const code = errorCode(error);
+    if (code !== "EPERM" && code !== "EEXIST" && code !== "EACCES") throw error;
+    await fs.copyFile(from, to);
+    await fs.rm(from, { force: true });
+  }
+}
+
 async function moveEntry(from: string, to: string): Promise<void> {
   try {
     await fs.rename(from, to);
@@ -865,4 +1070,16 @@ function checksums(value: Checksums): Checksums {
     md5: value.md5,
     sha1: value.sha1,
   };
+}
+
+function completeChecksums(value: StoredManifest | null, md5: string): Checksums | null {
+  if (
+    value?.crc32 &&
+    value.sha1 &&
+    typeof value.size === "number" &&
+    (!value.md5 || value.md5 === md5)
+  ) {
+    return { size: value.size, crc32: value.crc32, md5, sha1: value.sha1 };
+  }
+  return null;
 }
