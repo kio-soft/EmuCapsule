@@ -2,8 +2,9 @@
 import { computed, onMounted, ref } from "vue";
 import type { PlatformDto } from "@emucapsule/shared";
 import { api, ApiError, enc, errorMessage, getAll } from "../api/client";
-import type { RomSummary } from "../api/types";
+import type { CloudLink, RomSummary } from "../api/types";
 import { formatRomSize, notify } from "../labels";
+import CloudLinks from "./CloudLinks.vue";
 import Modal from "./Modal.vue";
 import RomFileNames from "./RomFileNames.vue";
 
@@ -15,13 +16,30 @@ interface RomGroup {
   rom: RomSummary;
   roms: RomSummary[];
   fileNames: string[];
+  links: CloudLink[];
 }
 
 const roms = ref<RomSummary[]>([]);
+const linksByRom = ref(new Map<string, CloudLink[]>());
 const error = ref("");
 const target = ref<RomGroup | null>(null);
 const deleting = ref(false);
 const deleteError = ref("");
+
+function collectLinks(romIds: string[]): CloudLink[] {
+  const links: CloudLink[] = [];
+  const seen = new Set<string>();
+  for (const romId of romIds) {
+    for (const link of linksByRom.value.get(romId) ?? []) {
+      const key = `${link.provider}\n${link.url}`;
+      if (seen.has(link.id) || seen.has(key)) continue;
+      seen.add(link.id);
+      seen.add(key);
+      links.push(link);
+    }
+  }
+  return links;
+}
 
 const groups = computed<RomGroup[]>(() => {
   const result = new Map<string, RomGroup>();
@@ -34,6 +52,7 @@ const groups = computed<RomGroup[]>(() => {
         rom,
         roms: [rom],
         fileNames: [...new Set([rom.fileName, ...(rom.fileNames ?? [])])],
+        links: collectLinks([rom.id]),
       });
       continue;
     }
@@ -41,6 +60,7 @@ const groups = computed<RomGroup[]>(() => {
     for (const name of [rom.fileName, ...(rom.fileNames ?? [])]) {
       if (!group.fileNames.includes(name)) group.fileNames.push(name);
     }
+    group.links = collectLinks(group.roms.map((item) => item.id));
   }
   return [...result.values()];
 });
@@ -48,9 +68,81 @@ const groups = computed<RomGroup[]>(() => {
 async function load(): Promise<void> {
   error.value = "";
   try {
-    roms.value = await getAll<RomSummary>("/roms", { unattached: true });
+    const list = await getAll<RomSummary>("/roms", { unattached: true });
+    const entries = await Promise.all(
+      list.map(async (rom) => [rom.id, await getAll<CloudLink>(`/roms/${enc(rom.id)}/cloud-links`)] as const),
+    );
+    roms.value = list;
+    linksByRom.value = new Map(entries);
   } catch (caught) {
     error.value = errorMessage(caught);
+  }
+}
+
+function storedRom(group: RomGroup): RomSummary | undefined {
+  return group.roms.find((rom) => rom.hasFile !== false);
+}
+
+function storedFileNames(group: RomGroup): Set<string> {
+  const stored = storedRom(group);
+  if (!stored) return new Set();
+  return new Set([stored.fileName, ...(stored.fileNames ?? [])]);
+}
+
+function fileLessRomsNamed(group: RomGroup, name: string): RomSummary[] {
+  return group.roms.filter(
+    (rom) => rom.hasFile === false && (rom.fileName === name || (rom.fileNames ?? []).includes(name)),
+  );
+}
+
+function removeGroupFileNameDescription(group: RomGroup, name: string): string {
+  const orphans = fileLessRomsNamed(group, name);
+  if (orphans.length && !storedFileNames(group).has(name)) {
+    return `确定删除「${name}」吗？这是一条没有本地文件的重复记录，删除后该记录及其网盘链接会去掉。仓库里的 ROM 文件会保留。`;
+  }
+  if (orphans.length) {
+    return `确定删除文件名「${name}」吗？ROM 文件本身会保留，没有本地文件的同名重复记录会一并删除。`;
+  }
+  return `确定删除文件名「${name}」吗？ROM 文件本身会保留。`;
+}
+
+function matchingLinks(group: RomGroup, link: CloudLink): CloudLink[] {
+  const matches: CloudLink[] = [];
+  const seen = new Set<string>();
+  for (const rom of group.roms) {
+    for (const item of linksByRom.value.get(rom.id) ?? []) {
+      if (item.provider !== link.provider || item.url !== link.url || seen.has(item.id)) continue;
+      seen.add(item.id);
+      matches.push(item);
+    }
+  }
+  return matches;
+}
+
+async function removeGroupLink(group: RomGroup, link: CloudLink): Promise<void> {
+  for (const item of matchingLinks(group, link)) {
+    try {
+      await api("DELETE", `/cloud-links/${enc(item.id)}`);
+    } catch (caught) {
+      if (!(caught instanceof ApiError && caught.status === 404)) throw caught;
+    }
+  }
+}
+
+async function removeGroupFileName(group: RomGroup, name: string): Promise<void> {
+  const stored = storedRom(group);
+  const orphans = fileLessRomsNamed(group, name);
+  if (stored && storedFileNames(group).has(name)) {
+    await api("DELETE", `/roms/${enc(stored.id)}/file-names`, { params: { fileName: name } });
+  } else if (!orphans.length) {
+    await api("DELETE", `/roms/${enc(group.rom.id)}/file-names`, { params: { fileName: name } });
+  }
+  for (const rom of orphans) {
+    try {
+      await api("DELETE", `/roms/${enc(rom.id)}`);
+    } catch (caught) {
+      if (!(caught instanceof ApiError && caught.status === 404)) throw caught;
+    }
   }
 }
 
@@ -114,6 +206,8 @@ defineExpose({ load });
           :rom-id="group.rom.id"
           :file-names="group.fileNames"
           :can-add="group.rom.hasFile !== false"
+          :remove-name="(name) => removeGroupFileName(group, name)"
+          :remove-description="(name) => removeGroupFileNameDescription(group, name)"
           @changed="load"
         />
       </div>
@@ -135,17 +229,23 @@ defineExpose({ load });
           <button
             type="button"
             class="small danger-button"
-            :aria-label="`删除 ROM ${group.rom.fileName}`"
+            :aria-label="`全部删除 ${group.rom.fileName}`"
             @click="confirm(group)"
           >
-            删除
+            全部删除
           </button>
         </div>
       </div>
+      <CloudLinks
+        v-if="group.links.length"
+        :links="group.links"
+        :remove-link="(link) => removeGroupLink(group, link)"
+        @changed="load"
+      />
     </div>
   </section>
 
-  <Modal v-if="target" title="删除 ROM" @close="close">
+  <Modal v-if="target" title="全部删除" @close="close">
     <form class="form" @submit.prevent="remove">
       <p class="break">
         确定删除「{{ target.rom.fileName }}」吗？这个 ROM 及其媒体、网盘链接会从仓库中删除，此操作无法撤销。

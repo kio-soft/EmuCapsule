@@ -25,6 +25,15 @@ export interface ByteRange {
   end: number;
 }
 
+/** 写在 ROM 目录里的单文件网盘链接。 */
+export interface StoredCloudLink {
+  provider: string;
+  url: string;
+  password: string | null;
+  isPrimary: boolean;
+  note: string | null;
+}
+
 export type StorageInput = Buffer | Readable;
 
 export function isLegacyRomKey(key: string): boolean {
@@ -89,6 +98,10 @@ export abstract class StorageService {
   abstract readRomFileNames(key: string): Promise<string[]>;
   /** 从 ROM 目录的文件名列表中移除一个文件名。 */
   abstract removeRomFileName(key: string, fileName: string): Promise<void>;
+  /** 把该 ROM 文件对应的网盘链接写入目录内的单独文件。 */
+  abstract writeRomCloudLinks(key: string, links: StoredCloudLink[]): Promise<void>;
+  /** 读取 ROM 目录中保存的网盘链接。文件不存在时返回空列表。 */
+  abstract readRomCloudLinks(key: string): Promise<StoredCloudLink[]>;
   abstract writeAt(key: string, input: StorageInput): Promise<Checksums>;
   abstract read(key: string, range?: ByteRange): Promise<Readable>;
   abstract delete(key: string): Promise<void>;

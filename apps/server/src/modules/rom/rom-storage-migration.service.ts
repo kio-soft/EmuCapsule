@@ -1,5 +1,6 @@
 import { Injectable, Logger, OnApplicationBootstrap } from "@nestjs/common";
 import { PrismaService } from "../../prisma/prisma.service";
+import { CloudLinkStorageService } from "../cloud-link/cloud-link-storage.service";
 import { needsRomMigration, StorageService } from "../storage/storage.service";
 
 /** 启动时把旧布局的 ROM 文件迁到 MD5 目录下并以 MD5 加扩展名命名。 */
@@ -10,6 +11,7 @@ export class RomStorageMigrationService implements OnApplicationBootstrap {
   constructor(
     private readonly prisma: PrismaService,
     private readonly storage: StorageService,
+    private readonly cloudFiles: CloudLinkStorageService,
   ) {}
 
   async onApplicationBootstrap(): Promise<void> {
@@ -76,6 +78,11 @@ export class RomStorageMigrationService implements OnApplicationBootstrap {
       }
     } catch (error) {
       this.logger.warn(`跳过 ROM 存储迁移: ${message(error)}`);
+    }
+    try {
+      await this.cloudFiles.syncAll();
+    } catch (error) {
+      this.logger.error(`无法保存 ROM 网盘链接: ${message(error)}`);
     }
   }
 }

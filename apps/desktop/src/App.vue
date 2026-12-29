@@ -44,7 +44,7 @@ function loggedIn(): void {
       <div class="brand large">
         <span class="brand-mark">时</span>
         <div>
-          <strong>时光游戏仓</strong>
+          <strong>时光游戏舱</strong>
           <small>收藏每一个值得重返的世界</small>
         </div>
       </div>
@@ -60,7 +60,7 @@ function loggedIn(): void {
       <RouterLink to="/" class="brand">
         <span class="brand-mark">时</span>
         <div>
-          <strong>时光游戏仓</strong>
+          <strong>时光游戏舱</strong>
           <small>复古游戏收藏</small>
         </div>
       </RouterLink>

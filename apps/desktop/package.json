@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "时光游戏仓桌面客户端",
+  "description": "时光游戏舱桌面客户端",
   "scripts": {
     "dev": "tauri dev",
     "dev:vite": "vite",

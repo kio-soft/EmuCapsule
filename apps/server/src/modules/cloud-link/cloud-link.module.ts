@@ -41,6 +41,11 @@ import {
   requireOwner,
   type CloudLinkCreateInput,
 } from "./cloud-link.create";
+import { CloudLinkStorageService } from "./cloud-link-storage.service";
+import {
+  CloudTestDownloadService,
+  type CloudTestDownloadResult,
+} from "./cloud-test-download.service";
 
 const provider = vocabulary("provider", CLOUD_PROVIDERS, "PROVIDER_UNKNOWN");
 
@@ -69,7 +74,11 @@ const listShape = {
 
 @Controller()
 export class CloudLinkController {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly testDownload: CloudTestDownloadService,
+    private readonly files: CloudLinkStorageService,
+  ) {}
 
   private async queryLinks(
     query: QueryParams,
@@ -166,6 +175,7 @@ export class CloudLinkController {
     const result = await this.prisma.write((tx) =>
       createOwnedCloudLink(tx, type, ownerId, input),
     );
+    if (type === "rom") await this.files.syncRom(ownerId);
     if (result.duplicate) {
       res.status(200);
       return Object.assign(result.link, { deduplicated: true });
@@ -207,7 +217,7 @@ export class CloudLinkController {
     @Body() body: unknown,
   ): Promise<CloudLink> {
     const input = parsePatch(updateSchema, body);
-    return this.prisma.write(async (tx) => {
+    const updated = await this.prisma.write(async (tx) => {
       const current = await tx.cloudLink.findUnique({ where: { id: linkId } });
       if (!current) throw notFound("CLOUD_LINK", linkId);
       const owner = linkOwner(current);
@@ -244,17 +254,26 @@ export class CloudLinkController {
         },
       });
     });
+    if (updated.romId) await this.files.syncRom(updated.romId);
+    return updated;
   }
 
   @Delete("cloud-links/:id")
   @HttpCode(204)
   async remove(@Param("id") linkId: string): Promise<void> {
-    await this.prisma.write(async (tx) => {
-      if (!(await tx.cloudLink.findUnique({ where: { id: linkId } }))) {
-        throw notFound("CLOUD_LINK", linkId);
-      }
+    const current = await this.prisma.write(async (tx) => {
+      const link = await tx.cloudLink.findUnique({ where: { id: linkId } });
+      if (!link) throw notFound("CLOUD_LINK", linkId);
       await tx.cloudLink.delete({ where: { id: linkId } });
+      return link;
     });
+    if (current.romId) await this.files.syncRom(current.romId);
+  }
+
+  @Post("cloud-links/:id/test-download")
+  @HttpCode(200)
+  testDownloadLink(@Param("id") linkId: string): Promise<CloudTestDownloadResult> {
+    return this.testDownload.run(linkId);
   }
 
   @Post("cloud-links/:id/transfer")
@@ -266,5 +285,9 @@ export class CloudLinkController {
   }
 }
 
-@Module({ controllers: [CloudLinkController] })
+@Module({
+  controllers: [CloudLinkController],
+  providers: [CloudTestDownloadService, CloudLinkStorageService],
+  exports: [CloudLinkStorageService],
+})
 export class CloudLinkModule {}

@@ -1,4 +1,4 @@
-// 时光游戏仓数据模型。关系与约束见 docs/02-data-model.md。
+// 时光游戏舱数据模型。关系与约束见 docs/02-data-model.md。
 // MediaAsset / CloudLink 的「恰有一个主人」CHECK、部分唯一索引和跨表约束写在迁移 SQL 里。
 
 generator client {

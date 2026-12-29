@@ -690,7 +690,11 @@ const dialogTitle = computed(() => {
 
         <div class="subsection">
           <h4>整包网盘链接</h4>
-          <CloudLinks v-if="releaseLinks(release.id).length" :links="releaseLinks(release.id)" />
+          <CloudLinks
+            v-if="releaseLinks(release.id).length"
+            :links="releaseLinks(release.id)"
+            @changed="load"
+          />
           <p v-else class="muted">暂无整包网盘链接</p>
         </div>
 
@@ -741,7 +745,11 @@ const dialogTitle = computed(() => {
                 </button>
               </div>
             </div>
-            <CloudLinks v-if="romLinks(rom.id).length" :links="romLinks(rom.id)" />
+            <CloudLinks
+              v-if="romLinks(rom.id).length"
+              :links="romLinks(rom.id)"
+              @changed="load"
+            />
           </div>
         </div>
       </article>

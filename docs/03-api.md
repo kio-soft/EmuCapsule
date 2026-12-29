@@ -131,9 +131,12 @@
 | POST | `/api/releases/:releaseId/cloud-links` | 新增整包链接 | 同上 | CloudLink |
 | PATCH | `/api/cloud-links/:id` | 更新链接或主标记 | `provider`、`url`、`password`、`isPrimary`、`note` 的子集 | CloudLink |
 | DELETE | `/api/cloud-links/:id` | 删除链接 | — | — |
+| POST | `/api/cloud-links/:id/test-download` | 测试下载并按 MD5 补链 | 无 | 下载文件名、是否压缩包、解压后文件的校验和、匹配到的 ROM，以及是否已把该地址加到这些 ROM |
 | POST | `/api/cloud-links/:id/transfer` | 预留转存 | 无 | 第一期固定 `501`，错误码 `TRANSFER_NOT_IMPLEMENTED` |
 
 `provider` 只能是 `ctfile`、`baidu`、`tianyi`、`115`。提取码一律写入 `password`。同一主人下新的主链接会取消旧的主标记。重复的提供方加规范化 URL 返回已有记录，并在空的 `password` 上补提取码。
+
+`POST /api/cloud-links/:id/test-download` 下载该链接指向的文件。若是 zip，先解压再计算每个文件的 MD5。游戏库中已有相同 MD5、且平台一致的 ROM 时，把这条网盘地址加到那些 ROM 上；地址已存在则不重复添加。当前 ROM 还没有 MD5、且解压后只有一个文件时，把大小和校验和写回当前 ROM。下载结果不写入仓库存储。目前可直接取得城通网盘单文件分享，以及其他网盘的直链；返回网页或需要登录时失败。暂不支持 rar、7z 和文件夹分享。
 
 ## scrape
 

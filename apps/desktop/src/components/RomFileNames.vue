@@ -5,7 +5,13 @@ import { notify } from "../labels";
 import Modal from "./Modal.vue";
 
 const props = withDefaults(
-  defineProps<{ romId: string; fileNames: string[]; canAdd?: boolean }>(),
+  defineProps<{
+    romId: string;
+    fileNames: string[];
+    canAdd?: boolean;
+    removeName?: (name: string) => Promise<void>;
+    removeDescription?: (name: string) => string;
+  }>(),
   { canAdd: true },
 );
 const emit = defineEmits<{ changed: [] }>();
@@ -54,7 +60,10 @@ async function run(action: () => Promise<unknown>, message: string): Promise<voi
 function remove(): Promise<void> {
   const name = target.value;
   return run(
-    () => api("DELETE", `/roms/${enc(props.romId)}/file-names`, { params: { fileName: name } }),
+    () =>
+      props.removeName
+        ? props.removeName(name)
+        : api("DELETE", `/roms/${enc(props.romId)}/file-names`, { params: { fileName: name } }),
     `已删除文件名：${name}`,
   );
 }
@@ -102,7 +111,13 @@ async function add(): Promise<void> {
 
   <Modal v-if="dialog === 'remove'" title="删除文件名" @close="close">
     <form class="form" @submit.prevent="remove">
-      <p class="break">确定删除文件名「{{ target }}」吗？ROM 文件本身会保留。</p>
+      <p class="break">
+        {{
+          removeDescription
+            ? removeDescription(target)
+            : `确定删除文件名「${target}」吗？ROM 文件本身会保留。`
+        }}
+      </p>
       <p v-if="error" class="alert error">{{ error }}</p>
       <div class="form-actions">
         <button type="button" :disabled="saving" @click="close">取消</button>

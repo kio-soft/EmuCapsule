@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "时光游戏仓",
+  "productName": "时光游戏舱",
   "version": "0.0.0",
   "identifier": "app.emucapsule.desktop",
   "build": {
@@ -14,7 +14,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "时光游戏仓",
+        "title": "时光游戏舱",
         "width": 1100,
         "height": 720,
         "resizable": true

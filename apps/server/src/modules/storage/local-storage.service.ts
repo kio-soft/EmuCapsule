@@ -17,6 +17,7 @@ import {
   type StagedObject,
   type StorageInput,
   type StorageNamespace,
+  type StoredCloudLink,
   type StoredObject,
 } from "./storage.service";
 
@@ -36,6 +37,8 @@ const CRC_TABLE = (() => {
 export const ROM_MANIFEST = "checksums.json";
 /** ROM 目录内记录对应文件名的文件，每行一个。 */
 export const ROM_FILE_NAMES = "filenames.txt";
+/** ROM 目录内记录单文件网盘链接的文件。 */
+export const ROM_CLOUD_LINKS = "cloud-links.json";
 
 export type RomManifest = Checksums;
 type StoredManifest = Partial<RomManifest> & { fileName?: unknown };
@@ -47,7 +50,8 @@ function isRomFileName(name: string): boolean {
     name === name.trim() &&
     !name.endsWith(".") &&
     !/[<>:"/\\|?*\u0000-\u001f\u007f]/.test(name) &&
-    name.toLowerCase() !== ROM_MANIFEST
+    name.toLowerCase() !== ROM_MANIFEST &&
+    name.toLowerCase() !== ROM_CLOUD_LINKS
   );
 }
 
@@ -305,7 +309,8 @@ export class LocalStorageService extends StorageService {
         (entry) =>
           entry.isFile() &&
           isRomFileName(entry.name) &&
-          !(name.length === 32 && entry.name.toLowerCase() === ROM_FILE_NAMES),
+          !(name.length === 32 && entry.name.toLowerCase() === ROM_FILE_NAMES) &&
+          entry.name.toLowerCase() !== ROM_CLOUD_LINKS,
       )
       .map((entry) => entry.name)
       .sort();
@@ -457,6 +462,57 @@ export class LocalStorageService extends StorageService {
     if (added.length === 0) return;
     const separator = content && !content.endsWith("\n") ? "\n" : "";
     await fs.appendFile(file, `${separator}${added.join("\n")}\n`, "utf8");
+  }
+
+  writeRomCloudLinks(key: string, links: StoredCloudLink[]): Promise<void> {
+    return this.exclusive(async () => {
+      if (!isMd5RomKey(key) || !(await this.existsNow(key))) return;
+      const directory = path.dirname(this.resolve(key));
+      const payload = links.map((link) => ({
+        provider: link.provider,
+        url: link.url,
+        password: link.password,
+        isPrimary: link.isPrimary,
+        note: link.note,
+      }));
+      await fs.mkdir(this.temp, { recursive: true });
+      const temp = path.join(this.temp, randomUUID());
+      try {
+        await fs.writeFile(temp, `${JSON.stringify(payload, null, 2)}\n`, { flag: "wx" });
+        await fs.rename(temp, path.join(directory, ROM_CLOUD_LINKS));
+      } finally {
+        await fs.rm(temp, { force: true });
+      }
+    });
+  }
+
+  readRomCloudLinks(key: string): Promise<StoredCloudLink[]> {
+    return this.exclusive(async () => {
+      if (!isMd5RomKey(key)) return [];
+      try {
+        const parsed: unknown = JSON.parse(
+          await fs.readFile(path.join(path.dirname(this.resolve(key)), ROM_CLOUD_LINKS), "utf8"),
+        );
+        if (!Array.isArray(parsed)) return [];
+        return parsed.flatMap((item) => {
+          if (!item || typeof item !== "object") return [];
+          const link = item as Partial<StoredCloudLink>;
+          if (typeof link.provider !== "string" || typeof link.url !== "string") return [];
+          return [
+            {
+              provider: link.provider,
+              url: link.url,
+              password: typeof link.password === "string" ? link.password : null,
+              isPrimary: link.isPrimary === true,
+              note: typeof link.note === "string" ? link.note : null,
+            },
+          ];
+        });
+      } catch (error) {
+        if (errorCode(error) === "ENOENT") return [];
+        throw error;
+      }
+    });
   }
 
   private async writeManifest(directory: string, value: Checksums): Promise<void> {
@@ -663,7 +719,10 @@ export class LocalStorageService extends StorageService {
       const directory = path.dirname(target);
       if (await this.findRomFile(directory)) return;
       await fs.rm(path.join(directory, ROM_MANIFEST), { force: true });
-      if (isMd5RomKey(key)) await fs.rm(path.join(directory, ROM_FILE_NAMES), { force: true });
+      if (isMd5RomKey(key)) {
+        await fs.rm(path.join(directory, ROM_FILE_NAMES), { force: true });
+        await fs.rm(path.join(directory, ROM_CLOUD_LINKS), { force: true });
+      }
       await removeEmptyDir(directory);
       await removeEmptyDir(path.dirname(directory));
     });

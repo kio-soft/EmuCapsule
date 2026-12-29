@@ -37,6 +37,8 @@ import {
   type Query as QueryParams,
 } from "../../common/validation";
 import { PrismaService, type Tx } from "../../prisma/prisma.service";
+import { CloudLinkStorageService } from "../cloud-link/cloud-link-storage.service";
+import { CloudLinkModule } from "../cloud-link/cloud-link.module";
 import { StorageCleanupService } from "../storage/storage-cleanup.service";
 import { selectCover } from "./cover";
 
@@ -135,6 +137,7 @@ export class GameController {
   constructor(
     private readonly prisma: PrismaService,
     private readonly cleanup: StorageCleanupService,
+    private readonly cloudFiles: CloudLinkStorageService,
   ) {}
 
   @Get()
@@ -303,7 +306,7 @@ export class GameController {
   @HttpCode(204)
   async remove(@Param("id") id: string, @Query() query: QueryParams): Promise<void> {
     const options = parse(deleteSchema, query);
-    await this.prisma.write(async (tx) => {
+    const keys = await this.prisma.write(async (tx) => {
       const game = await tx.game.findUnique({
         where: { id },
         include: {
@@ -353,9 +356,13 @@ export class GameController {
       }
       await tx.game.delete({ where: { id } });
       await this.cleanup.release(tx, keys);
+      return keys;
     });
+    for (const key of new Set(keys.filter((key): key is string => Boolean(key)))) {
+      await this.cloudFiles.syncStorageKey(key);
+    }
   }
 }
 
-@Module({ controllers: [GameController] })
+@Module({ imports: [CloudLinkModule], controllers: [GameController] })
 export class GameModule {}

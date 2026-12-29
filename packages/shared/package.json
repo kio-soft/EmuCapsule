@@ -2,7 +2,7 @@
   "name": "@emucapsule/shared",
   "version": "0.0.0",
   "private": true,
-  "description": "时光游戏仓共享类型与常量。不包含 IO，也不包含界面。",
+  "description": "时光游戏舱共享类型与常量。不包含 IO，也不包含界面。",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {

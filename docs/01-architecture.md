@@ -1,6 +1,6 @@
 # 架构
 
-时光游戏仓是一个 pnpm monorepo。桌面端负责浏览和本机队列，服务端负责权威数据和文件。刮削是异步任务，不放在请求线程里做完。
+时光游戏舱是一个 pnpm monorepo。桌面端负责浏览和本机队列，服务端负责权威数据和文件。刮削是异步任务，不放在请求线程里做完。
 
 相关文档：[数据模型](02-data-model.md)、[刮削](04-scraping.md)、[路线图](07-roadmap.md)。
 
@@ -54,7 +54,7 @@ Tauri 负责窗口和本机文件。桌面端通过 Tauri 命令写入下载目�
 - `local`：写到游戏仓库目录下面。默认目录是 `STORAGE_LOCAL_ROOT`，登录后可在设置页改成其他绝对路径；已有文件会迁到新目录，选择结果保存在服务端 `data/runtime-settings.json`。
 - `s3`：预留给 MinIO 或兼容 S3 的服务。环境变量先留好，驱动留空实现，直到有明确的部署需求。
 
-ROM 文件存放在 `roms/<MD5 前两位>/<MD5>/<MD5><原扩展名>`，例如 `<MD5>.nes`。同一目录下的 `checksums.json` 记录 `crc32`、`md5`、`sha1` 和 `size`；`filenames.txt` 每行记录一个对应的文件名，上传或改名时遇到新的文件名就追加一行。旧布局的 ROM 文件会在服务端启动时迁移到这种布局。媒体文件仍以 SHA-1 作为文件名。
+ROM 文件存放在 `roms/<MD5 前两位>/<MD5>/<MD5><原扩展名>`，例如 `<MD5>.nes`。同一目录下的 `checksums.json` 记录 `crc32`、`md5`、`sha1` 和 `size`；`filenames.txt` 每行记录一个对应的文件名，上传或改名时遇到新的文件名就追加一行；`cloud-links.json` 保存这份文件对应的单文件网盘链接，包括提供方、地址、提取码、主链接和备注。链接新增、修改或删除后会重写这个文件。旧布局的 ROM 文件会在服务端启动时迁移到这种布局。媒体文件仍以 SHA-1 作为文件名。
 
 相同 MD5 的 ROM 共用一份字节；若 MD5 相同而 SHA-1 不同，上传会被拒绝。数据库里可以有多条 Rom 记录指向同一存储键，删除某条记录时先减少引用，引用归零再删文件。媒体文件同样走这个服务，键空间和 ROM 分开，避免互相覆盖。
 
@@ -121,7 +121,8 @@ Redis 同时给 BullMQ 和少量热点缓存使用。队列按数据源拆开，
 桌面端登记外部 ROM 和单文件网盘链接
   → POST /api/roms/external
   → 详情页展示 CloudLink
-  → 操作者使用链接和提取码自行处理
+  → 测试下载 POST /api/cloud-links/:id/test-download
+  → 解压后比对 MD5，库中已有相同文件时补上网盘地址
   → POST /api/cloud-links/:id/transfer 保留路径
   → 第一期返回未实现，不进入 cloud.transfer
 ```

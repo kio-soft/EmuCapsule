@@ -6,7 +6,12 @@ import { describe, it } from "node:test";
 import { parseRange } from "../../common/file-response";
 import { pagination } from "../../common/validation";
 import { selectCover } from "../game/cover";
-import { LocalStorageService, ROM_FILE_NAMES, ROM_MANIFEST } from "./local-storage.service";
+import {
+  LocalStorageService,
+  ROM_CLOUD_LINKS,
+  ROM_FILE_NAMES,
+  ROM_MANIFEST,
+} from "./local-storage.service";
 
 async function collect(stream: NodeJS.ReadableStream): Promise<Buffer> {
   const chunks: Buffer[] = [];
@@ -104,6 +109,23 @@ describe("local storage", () => {
         JSON.stringify({ ...manifest, sha1: "0".repeat(40) }),
       );
       await assert.rejects(() => storage.write(Buffer.from("123456789"), "roms", name));
+
+      const cloudLinks = [
+        {
+          provider: "ctfile",
+          url: "https://url01.ctfile.com/f/example",
+          password: "abcd",
+          isPrimary: true,
+          note: "含说明书",
+        },
+      ];
+      await storage.writeRomCloudLinks(first.storageKey, cloudLinks);
+      assert.deepEqual(await storage.readRomCloudLinks(first.storageKey), cloudLinks);
+      assert.deepEqual(
+        JSON.parse(await fs.readFile(path.join(directory, ROM_CLOUD_LINKS), "utf8")),
+        cloudLinks,
+      );
+      assert.equal((await collect(await storage.read(first.storageKey))).toString(), "123456789");
 
       await storage.delete(first.storageKey);
       await assert.rejects(() => fs.stat(directory));

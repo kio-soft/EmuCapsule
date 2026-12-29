@@ -1,7 +1,7 @@
 [package]
 name = "emucapsule-desktop"
 version = "0.0.0"
-description = "时光游戏仓桌面壳"
+description = "时光游戏舱桌面壳"
 authors = ["emucapsule"]
 edition = "2021"
 

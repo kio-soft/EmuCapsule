@@ -1,6 +1,6 @@
 # @emucapsule/desktop
 
-时光游戏仓的桌面客户端，提供游戏仓库（`/`）、游戏详情（`/games/:id`）、刮削管理（`/scrape`）、下载队列（`/downloads`）、设置（`/settings`）和登录（`/login`）。
+时光游戏舱的桌面客户端，提供游戏仓库（`/`）、游戏详情（`/games/:id`）、刮削管理（`/scrape`）、下载队列（`/downloads`）、设置（`/settings`）和登录（`/login`）。
 
 ## 启动
 

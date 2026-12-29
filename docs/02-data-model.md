@@ -82,7 +82,7 @@ Rom 是一个文件。仓库里可以已经有字节，也可以暂时只有网�
 
 建议字段：`id`、`platformId`、`fileName`、`size`、`crc32`、`md5`、`sha1`、`storageKey`、`notes`、时间戳。
 
-身份用校验和，不用文件名。上传时由存储层计算三种校验和。MD5 决定存储键 `roms/<MD5 前两位>/<MD5>/<MD5><原扩展名>`。目录内的 `checksums.json` 记录 crc32、md5、sha1 和大小，`filenames.txt` 逐行追加记录该文件出现过的文件名。已有相同 MD5 且 SHA-1 一致则复用字节和存储键。文件名可以改，改名不改变校验和，也不移动存储对象。
+身份用校验和，不用文件名。上传时由存储层计算三种校验和。MD5 决定存储键 `roms/<MD5 前两位>/<MD5>/<MD5><原扩展名>`。目录内的 `checksums.json` 记录 crc32、md5、sha1 和大小，`filenames.txt` 逐行追加记录该文件出现过的文件名，`cloud-links.json` 保存这份文件对应的单文件网盘链接。已有相同 MD5 且 SHA-1 一致则复用字节和存储键。文件名可以改，改名不改变校验和，也不移动存储对象。
 
 没有仓库内文件、只有网盘链接的单文件，登记为外部 Rom：`storageKey` 为空，`hasFile` 为 false，校验和与大小可后补。单文件网盘链接挂在这条 Rom 上。整包链接仍挂在 Release 上，不为整包制造空的 Rom。未知大小记为 `0`，未知校验和保持空。
 
@@ -132,7 +132,7 @@ BIOS 不放进这条关联。需要 BIOS 才能启动是第二期的事。
 - 单文件链接填写 `romId`。这条 Rom 可以已经有仓库内文件，也可以是还没有字节的外部 Rom。
 - 整包链接填写 `releaseId`。这是整包的约定位置，不把整包拆成虚构的 Rom。
 
-建议字段：`provider`、`url`、`password`、`isPrimary`、`note`、时间戳。`provider` 与提取码的统一规则见 [网盘信息](05-cloud-storage.md)。
+建议字段：`provider`、`url`、`password`、`isPrimary`、`note`、时间戳。`provider` 与提取码的统一规则见 [网盘信息](05-cloud-storage.md)。单文件链接在对应 ROM 已有仓库内文件时，还会写入该 ROM 目录的 `cloud-links.json`。
 
 同一主人下最多一条 `isPrimary = true`。新的主链接生效时，原主链接改为非主链接。
 

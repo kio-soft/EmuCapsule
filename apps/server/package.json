@@ -2,13 +2,13 @@
   "name": "@emucapsule/server",
   "version": "0.0.0",
   "private": true,
-  "description": "时光游戏仓服务端",
+  "description": "时光游戏舱服务端",
   "scripts": {
     "dev": "nest start --watch",
     "build": "nest build",
     "start": "node dist/main.js",
     "lint": "tsc --noEmit -p tsconfig.json",
-    "test": "tsx --test src/config/env.test.ts src/modules/storage/storage.test.ts src/modules/scrape/adapters/adapters.test.ts src/modules/scrape/scrape-mapping.test.ts",
+    "test": "tsx --test src/config/env.test.ts src/modules/storage/storage.test.ts src/modules/cloud-link/cloud-link.test.ts src/modules/scrape/adapters/adapters.test.ts src/modules/scrape/scrape-mapping.test.ts",
     "prisma:generate": "node scripts/prisma-generate.mjs",
     "prisma:migrate": "prisma migrate deploy",
     "db:seed": "prisma db seed"

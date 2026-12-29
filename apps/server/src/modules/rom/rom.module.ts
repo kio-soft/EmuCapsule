@@ -43,10 +43,12 @@ import {
   SignedRom,
   type AuthIdentity,
 } from "../auth/auth.service";
+import { CloudLinkStorageService } from "../cloud-link/cloud-link-storage.service";
 import {
   cloudLinkCreateSchema,
   createOwnedCloudLink,
 } from "../cloud-link/cloud-link.create";
+import { CloudLinkModule } from "../cloud-link/cloud-link.module";
 import { deleteUnattachedDuplicates, requirePlatform } from "../game/game.module";
 import { StorageCleanupService } from "../storage/storage-cleanup.service";
 import { isMd5RomKey, StorageService, type StoredObject } from "../storage/storage.service";
@@ -136,6 +138,7 @@ export class RomController {
     private readonly cleanup: StorageCleanupService,
     private readonly auth: AuthService,
     private readonly config: ConfigService,
+    private readonly cloudFiles: CloudLinkStorageService,
   ) {}
 
   @Get()
@@ -241,7 +244,7 @@ export class RomController {
       const input = parse(uploadSchema, body);
       const original = file.originalname.split(/[\\/]/).pop() ?? "";
       const fileName = input.fileName ?? parseFileName(original);
-      return await this.prisma.write(async (tx) => {
+      const created = await this.prisma.write(async (tx) => {
         await requirePlatform(tx, input.platformId);
         stored = await this.storage.commit(staged, "roms", fileName);
         const rom = await tx.rom.create({
@@ -258,8 +261,10 @@ export class RomController {
         });
         return { ...serialize(rom), deduplicated: stored.deduplicated };
       });
+      if (stored) await this.cloudFiles.syncStorageKey(stored.storageKey);
+      return created;
     } catch (error) {
-      if (stored) {
+      if (stored && !(await this.prisma.rom.count({ where: { storageKey: stored.storageKey } }))) {
         const key = stored.storageKey;
         await this.prisma
           .write((tx) => this.cleanup.release(tx, [key]))
@@ -280,7 +285,7 @@ export class RomController {
     }
   > {
     const input = parse(externalSchema, body);
-    return this.prisma.write(async (tx) => {
+    const created = await this.prisma.write(async (tx) => {
       await requirePlatform(tx, input.platformId);
       const rom = await tx.rom.create({
         data: {
@@ -306,6 +311,8 @@ export class RomController {
         cloudLink: link,
       };
     });
+    await this.cloudFiles.syncRom(created.id);
+    return created;
   }
 
   @Get(":id")
@@ -422,7 +429,7 @@ export class RomController {
   @Delete(":id")
   @HttpCode(204)
   async remove(@Param("id") id: string): Promise<void> {
-    await this.prisma.write(async (tx) => {
+    const storageKey = await this.prisma.write(async (tx) => {
       const rom = await tx.rom.findUnique({
         where: { id },
         include: { media: { select: { storageKey: true } } },
@@ -434,7 +441,9 @@ export class RomController {
         rom.storageKey,
         ...rom.media.map((media) => media.storageKey),
       ]);
+      return rom.storageKey;
     });
+    if (storageKey) await this.cloudFiles.syncStorageKey(storageKey);
   }
 
   private async find(id: string): Promise<Rom> {
@@ -503,5 +512,9 @@ function parseFileName(value: string): string {
   return parse(z.object({ fileName: fileNameSchema }), { fileName: value }).fileName;
 }
 
-@Module({ controllers: [RomController], providers: [RomStorageMigrationService] })
+@Module({
+  imports: [CloudLinkModule],
+  controllers: [RomController],
+  providers: [RomStorageMigrationService],
+})
 export class RomModule {}
