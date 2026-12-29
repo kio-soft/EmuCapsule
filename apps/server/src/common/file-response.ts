@@ -1,7 +1,7 @@
 import type { Request, Response } from "express";
 import { pipeline } from "node:stream/promises";
 import type { Readable } from "node:stream";
-import type { ByteRange, StorageService } from "../modules/storage/storage.service";
+import type { ByteRange, OpenedRomFile, StorageService } from "../modules/storage/storage.service";
 import { ApiError } from "./errors";
 
 export type RangeResult =
@@ -58,7 +58,8 @@ export function contentDisposition(
 }
 
 export interface SendFileOptions {
-  storageKey: string | null;
+  storageKey?: string | null;
+  opened?: OpenedRomFile;
   fileName: string;
   contentType: string;
   disposition: "attachment" | "inline";
@@ -72,10 +73,36 @@ export async function sendFile(
   res: Response,
   options: SendFileOptions,
 ): Promise<void> {
-  if (!options.storageKey) {
+  const opened = options.opened ?? (await openWarehouseFile(storage, options.storageKey ?? null));
+  try {
+    await sendOpenedFile(req, res, options, opened);
+  } finally {
+    await opened.dispose();
+  }
+}
+
+async function openWarehouseFile(
+  storage: StorageService,
+  storageKey: string | null,
+): Promise<OpenedRomFile> {
+  if (!storageKey) {
     throw new ApiError(404, "FILE_NOT_FOUND", "找不到存储的文件");
   }
-  const size = await storage.size(options.storageKey);
+  const size = await storage.size(storageKey);
+  return {
+    size,
+    read: (range) => storage.read(storageKey, range),
+    dispose: async () => undefined,
+  };
+}
+
+async function sendOpenedFile(
+  req: Request,
+  res: Response,
+  options: SendFileOptions,
+  opened: OpenedRomFile,
+): Promise<void> {
+  const size = opened.size;
   const etag = options.etag;
   let rangeHeader = req.headers.range;
   const ifRange = req.headers["if-range"];
@@ -99,10 +126,7 @@ export async function sendFile(
 
   let stream: Readable | undefined;
   if (req.method !== "HEAD") {
-    stream = await storage.read(
-      options.storageKey,
-      range.kind === "partial" ? range.range : undefined,
-    );
+    stream = await opened.read(range.kind === "partial" ? range.range : undefined);
   }
 
   res.status(range.kind === "partial" ? 206 : 200);

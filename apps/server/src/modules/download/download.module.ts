@@ -27,6 +27,7 @@ import {
   type Query as QueryParams,
 } from "../../common/validation";
 import { PrismaService } from "../../prisma/prisma.service";
+import { romHasFile } from "../rom/rom-file";
 import { StorageService } from "../storage/storage.service";
 
 const DOWNLOAD_STATUSES = ["pending", "link-only"] as const;
@@ -112,7 +113,7 @@ export class DownloadController {
           include,
         });
         if (existing) return { task: existing, duplicate: true };
-        if (!rom.storageKey || !(await this.storage.exists(rom.storageKey))) {
+        if (!(await romHasFile(this.storage, rom))) {
           throw new ApiError(404, "FILE_NOT_FOUND", "找不到存储的文件");
         }
         const task = await tx.downloadTask.create({

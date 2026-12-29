@@ -52,7 +52,8 @@ import { CloudLinkModule } from "../cloud-link/cloud-link.module";
 import { deleteUnattachedDuplicates, requirePlatform } from "../game/game.module";
 import { SettingsModule } from "../settings/settings.module";
 import { StorageCleanupService } from "../storage/storage-cleanup.service";
-import { isMd5RomKey, StorageService, type StoredObject } from "../storage/storage.service";
+import { StorageService, type StoredObject } from "../storage/storage.service";
+import { openRomFile, romFileNames, romHasFile } from "./rom-file";
 import {
   requireUpload,
   UploadInterceptor,
@@ -217,18 +218,12 @@ export class RomController {
       }),
       this.prisma.rom.count({ where }),
     ]);
-    const names = new Map<string, string[]>();
     const items = [];
     for (const { storageKey, ...row } of rows) {
-      let recorded: string[] = [];
-      if (storageKey) {
-        recorded = names.get(storageKey) ?? (await this.storage.readRomFileNames(storageKey));
-        names.set(storageKey, recorded);
-      }
       items.push({
         ...serialize(row),
-        fileNames: [...new Set([row.fileName, ...recorded])],
-        hasFile: Boolean(storageKey),
+        fileNames: await romFileNames(this.storage, { ...row, storageKey }),
+        hasFile: await romHasFile(this.storage, { storageKey, md5: row.md5 }),
       });
     }
     return paginated(items, total, page);
@@ -255,7 +250,7 @@ export class RomController {
       md5: string | null;
       sha1: string | null;
       crc32: string | null;
-      storageKey: string;
+      storageKey: string | null;
       releases: Array<{
         id: string;
         gameId: string;
@@ -268,7 +263,9 @@ export class RomController {
   }> {
     const present = new Set(await this.storage.listRomFiles());
     const rows = await this.prisma.rom.findMany({
-      where: { storageKey: { not: null } },
+      where: {
+        OR: [{ storageKey: { not: null } }, { storageKey: null, md5: { not: null } }],
+      },
       orderBy: [{ fileName: "asc" }, { id: "asc" }],
       include: {
         platform: { select: { name: true } },
@@ -289,29 +286,30 @@ export class RomController {
         },
       },
     });
-    const names = new Map<string, string[]>();
     const missing = [];
+    let scanned = 0;
     for (const rom of rows) {
-      const storageKey = rom.storageKey!;
-      if (present.has(storageKey) || (await this.storage.exists(storageKey))) continue;
-      let recorded: string[] = [];
-      try {
-        recorded = names.get(storageKey) ?? (await this.storage.readRomFileNames(storageKey));
-        names.set(storageKey, recorded);
-      } catch {
-        recorded = [];
+      if (rom.storageKey) {
+        scanned += 1;
+        if (present.has(rom.storageKey) || (await this.storage.exists(rom.storageKey))) continue;
+      } else {
+        if (!rom.md5) continue;
+        const paths = await this.storage.readRomPaths(rom.md5);
+        if (paths.length === 0) continue;
+        scanned += 1;
+        if (await this.storage.hasExistingRomPath(rom.md5)) continue;
       }
       missing.push({
         id: rom.id,
         platformId: rom.platformId,
         platformName: rom.platform.name,
         fileName: rom.fileName,
-        fileNames: [...new Set([rom.fileName, ...recorded])],
+        fileNames: await romFileNames(this.storage, rom),
         size: Number(rom.size),
         md5: rom.md5,
         sha1: rom.sha1,
         crc32: rom.crc32,
-        storageKey,
+        storageKey: rom.storageKey,
         releases: rom.releases.map((link) => ({
           id: link.release.id,
           gameId: link.release.gameId,
@@ -322,7 +320,7 @@ export class RomController {
         })),
       });
     }
-    return { scanned: rows.length, missing };
+    return { scanned, missing };
   }
 
   @Post()
@@ -451,13 +449,8 @@ export class RomController {
         throw notFound("ROM", id);
       }
       const rom = await tx.rom.update({ where: { id }, data: input });
-      if (input.fileName && rom.storageKey) {
-        await this.storage.recordRomFileNames(rom.storageKey, [rom.fileName], {
-          size: Number(rom.size),
-          crc32: rom.crc32 ?? undefined,
-          md5: rom.md5 ?? undefined,
-          sha1: rom.sha1 ?? undefined,
-        });
+      if (input.fileName) {
+        await this.recordCatalogFileName(rom);
       }
       return serialize(rom);
     });
@@ -469,20 +462,23 @@ export class RomController {
     return this.prisma.write(async (tx) => {
       const rom = await tx.rom.findUnique({ where: { id } });
       if (!rom) throw notFound("ROM", id);
-      if (!rom.storageKey || !isMd5RomKey(rom.storageKey) || !(await this.storage.exists(rom.storageKey))) {
+      if (!(await this.canUpdateCatalog(rom))) {
         throw new ApiError(404, "FILE_NOT_FOUND", "找不到存储的文件");
       }
-      const recorded = await this.storage.readRomFileNames(rom.storageKey);
+      const recorded = rom.md5
+        ? await this.storage.readRomFileNamesByMd5(rom.md5)
+        : rom.storageKey
+          ? await this.storage.readRomFileNames(rom.storageKey)
+          : [];
       if (rom.fileName === fileName || recorded.includes(fileName)) {
         throw new ApiError(409, "ROM_FILE_NAME_EXISTS", "这个文件名已经存在", { fileName });
       }
-      await this.storage.recordRomFileNames(rom.storageKey, [rom.fileName, fileName], {
-        size: Number(rom.size),
-        crc32: rom.crc32 ?? undefined,
-        md5: rom.md5 ?? undefined,
-        sha1: rom.sha1 ?? undefined,
-      });
-      return { fileNames: await this.storage.readRomFileNames(rom.storageKey) };
+      await this.recordCatalogFileNames(rom, [rom.fileName, fileName]);
+      return {
+        fileNames: rom.md5
+          ? await this.storage.readRomFileNamesByMd5(rom.md5)
+          : await this.storage.readRomFileNames(rom.storageKey!),
+      };
     });
   }
 
@@ -493,14 +489,20 @@ export class RomController {
     await this.prisma.write(async (tx) => {
       const rom = await tx.rom.findUnique({ where: { id } });
       if (!rom) throw notFound("ROM", id);
-      const siblings = rom.storageKey
-        ? await tx.rom.findMany({
-            where: { storageKey: rom.storageKey },
-            orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-            select: { id: true, fileName: true },
-          })
-        : [rom];
-      const recorded = rom.storageKey ? await this.storage.readRomFileNames(rom.storageKey) : [];
+      const siblings = await tx.rom.findMany({
+        where: rom.storageKey
+          ? { storageKey: rom.storageKey }
+          : rom.md5
+            ? { md5: rom.md5 }
+            : { id: rom.id },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        select: { id: true, fileName: true },
+      });
+      const recorded = rom.md5
+        ? await this.storage.readRomFileNamesByMd5(rom.md5)
+        : rom.storageKey
+          ? await this.storage.readRomFileNames(rom.storageKey)
+          : [];
       const all = [...new Set([rom.fileName, ...recorded, ...siblings.map((s) => s.fileName)])];
       if (!all.includes(fileName)) {
         throw new ApiError(404, "ROM_FILE_NAME_NOT_FOUND", "找不到这个文件名", { fileName });
@@ -516,14 +518,15 @@ export class RomController {
           data: { fileName: replacement },
         });
       }
-      if (rom.storageKey) await this.storage.removeRomFileName(rom.storageKey, fileName);
+      if (rom.md5) await this.storage.removeRomFileNameByMd5(rom.md5, fileName);
+      else if (rom.storageKey) await this.storage.removeRomFileName(rom.storageKey, fileName);
     });
   }
 
   @Delete(":id")
   @HttpCode(204)
   async remove(@Param("id") id: string): Promise<void> {
-    const storageKey = await this.prisma.write(async (tx) => {
+    const deleted = await this.prisma.write(async (tx) => {
       const rom = await tx.rom.findUnique({
         where: { id },
         include: { media: { select: { storageKey: true } } },
@@ -535,15 +538,59 @@ export class RomController {
         rom.storageKey,
         ...rom.media.map((media) => media.storageKey),
       ]);
-      return rom.storageKey;
+      return { storageKey: rom.storageKey, md5: rom.md5 };
     });
-    if (storageKey) await this.cloudFiles.syncStorageKey(storageKey);
+    if (deleted.md5 && (await this.prisma.rom.count({ where: { md5: deleted.md5 } })) === 0) {
+      await this.storage.removeRomPaths(deleted.md5);
+    }
+    if (deleted.storageKey) await this.cloudFiles.syncStorageKey(deleted.storageKey);
+    else if (deleted.md5) {
+      const remaining = await this.prisma.rom.findFirst({
+        where: { md5: deleted.md5 },
+        select: { id: true },
+      });
+      if (remaining) await this.cloudFiles.syncRom(remaining.id);
+    }
   }
 
   private async find(id: string): Promise<Rom> {
     const rom = await this.prisma.rom.findUnique({ where: { id } });
     if (!rom) throw notFound("ROM", id);
     return rom;
+  }
+
+  private catalogKnown(rom: CatalogRom): {
+    size: number;
+    crc32?: string;
+    md5?: string;
+    sha1?: string;
+  } {
+    return {
+      size: Number(rom.size),
+      crc32: rom.crc32 ?? undefined,
+      md5: rom.md5 ?? undefined,
+      sha1: rom.sha1 ?? undefined,
+    };
+  }
+
+  private async canUpdateCatalog(rom: CatalogRom): Promise<boolean> {
+    if (rom.storageKey && (await this.storage.exists(rom.storageKey))) return true;
+    if (!rom.md5) return false;
+    return (await this.storage.hasRomCatalog(rom.md5)) || (await this.storage.hasExistingRomPath(rom.md5));
+  }
+
+  private async recordCatalogFileName(rom: CatalogRom): Promise<void> {
+    await this.recordCatalogFileNames(rom, [rom.fileName]);
+  }
+
+  private async recordCatalogFileNames(rom: CatalogRom, fileNames: string[]): Promise<void> {
+    if (rom.md5) {
+      await this.storage.recordRomFileNamesByMd5(rom.md5, fileNames, this.catalogKnown(rom));
+      return;
+    }
+    if (rom.storageKey) {
+      await this.storage.recordRomFileNames(rom.storageKey, fileNames, this.catalogKnown(rom));
+    }
   }
 
   @Get(":id/content")
@@ -554,8 +601,12 @@ export class RomController {
     @Res() res: Response,
   ): Promise<void> {
     const rom = await this.find(id);
+    const opened = await openRomFile(this.storage, rom);
+    if (!opened) {
+      throw new ApiError(404, "FILE_NOT_FOUND", "找不到存储的文件");
+    }
     await sendFile(this.storage, req, res, {
-      storageKey: rom.storageKey,
+      opened,
       fileName: rom.fileName,
       contentType: "application/octet-stream",
       disposition: "attachment",
@@ -584,7 +635,7 @@ export class RomController {
     @Req() req: Request,
   ): Promise<DirectDownloadDto> {
     const rom = await this.find(id);
-    if (!rom.storageKey || !(await this.storage.exists(rom.storageKey))) {
+    if (!(await romHasFile(this.storage, rom))) {
       throw new ApiError(404, "FILE_NOT_FOUND", "找不到存储的文件");
     }
     const signed = this.auth.signDownload(rom.id, identity);
@@ -605,6 +656,15 @@ export class RomController {
 function parseFileName(value: string): string {
   return parse(z.object({ fileName: fileNameSchema }), { fileName: value }).fileName;
 }
+
+type CatalogRom = {
+  storageKey: string | null;
+  md5: string | null;
+  size: bigint;
+  crc32: string | null;
+  sha1: string | null;
+  fileName: string;
+};
 
 @Module({
   imports: [CloudLinkModule, SettingsModule],

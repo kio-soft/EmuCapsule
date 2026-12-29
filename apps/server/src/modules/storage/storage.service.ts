@@ -41,6 +41,13 @@ export interface RomPathRecord {
   archive?: "zip";
 }
 
+/** 已打开、可按范围读取的 ROM 字节。zip 内文件会先解到临时目录，读完后应 `dispose`。 */
+export interface OpenedRomFile {
+  size: number;
+  read(range?: ByteRange): Promise<Readable>;
+  dispose(): Promise<void>;
+}
+
 export type StorageInput = Buffer | Readable;
 
 export function isLegacyRomKey(key: string): boolean {
@@ -120,8 +127,21 @@ export abstract class StorageService {
   abstract readRomFileNames(key: string): Promise<string[]>;
   /** 按 MD5 读取 `roms.json` 中记录过的文件名。没有条目时返回空列表。 */
   abstract readRomFileNamesByMd5(md5: string): Promise<string[]>;
+  /** `roms.json` 里是否已有该 MD5 的目录条目。 */
+  abstract hasRomCatalog(md5: string): Promise<boolean>;
+  /**
+   * 按 MD5 追加文件名。不要求仓库里已有 ROM 文件。
+   * 没有目录条目且校验和不完整时不写。
+   */
+  abstract recordRomFileNamesByMd5(
+    md5: string,
+    fileNames: string[],
+    known?: Partial<Checksums>,
+  ): Promise<void>;
   /** 从 ROM 目录的文件名列表中移除一个文件名。 */
   abstract removeRomFileName(key: string, fileName: string): Promise<void>;
+  /** 按 MD5 从 `roms.json` 的文件名列表中移除一个文件名。 */
+  abstract removeRomFileNameByMd5(md5: string, fileName: string): Promise<void>;
   /** 把该 ROM 对应的网盘链接写入仓库清单。已有目录条目时不要求仓库副本。 */
   abstract writeRomCloudLinks(key: string, links: StoredCloudLink[]): Promise<void>;
   /** 一次写入多份 ROM 的网盘链接。 */
@@ -145,6 +165,17 @@ export abstract class StorageService {
   ): Promise<void>;
   /** 去掉路径索引里已经找不到文件的路径。仍存在的路径保留。 */
   abstract pruneRomPaths(): Promise<void>;
+  /** 路径索引里是否至少有一条仍存在的扫描路径。 */
+  abstract hasExistingRomPath(md5: string): Promise<boolean>;
+  /** 返回该 MD5 索引里第一条仍存在的路径。没有时返回 null。 */
+  abstract firstExistingRomPath(md5: string): Promise<RomPathRecord | null>;
+  /**
+   * 打开一条扫描路径上的 ROM 字节。普通文件直接读取；
+   * zip 按记录的包内文件名解压后打开。
+   */
+  abstract openScannedRom(record: RomPathRecord): Promise<OpenedRomFile>;
+  /** 删除某个 MD5 在路径索引中的全部条目。 */
+  abstract removeRomPaths(md5: string): Promise<void>;
   abstract writeAt(key: string, input: StorageInput): Promise<Checksums>;
   abstract read(key: string, range?: ByteRange): Promise<Readable>;
   abstract delete(key: string): Promise<void>;

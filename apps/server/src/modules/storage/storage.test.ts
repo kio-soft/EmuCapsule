@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { crc32 } from "node:zlib";
 import { describe, it } from "node:test";
 import { parseRange } from "../../common/file-response";
 import { pagination } from "../../common/validation";
@@ -15,6 +16,56 @@ import {
   ROM_PATHS,
 } from "./local-storage.service";
 import { romStorageKey } from "./storage.service";
+
+function storedZip(fileName: string, content: Buffer): Buffer {
+  const name = Buffer.from(fileName, "utf8");
+  const crc = crc32(content);
+  const local = Buffer.alloc(30);
+  local.writeUInt32LE(0x04034b50, 0);
+  local.writeUInt16LE(20, 4);
+  local.writeUInt16LE(0, 6);
+  local.writeUInt16LE(0, 8);
+  local.writeUInt16LE(0, 10);
+  local.writeUInt16LE(0, 12);
+  local.writeUInt32LE(crc, 14);
+  local.writeUInt32LE(content.length, 18);
+  local.writeUInt32LE(content.length, 22);
+  local.writeUInt16LE(name.length, 26);
+  local.writeUInt16LE(0, 28);
+
+  const central = Buffer.alloc(46);
+  central.writeUInt32LE(0x02014b50, 0);
+  central.writeUInt16LE(20, 4);
+  central.writeUInt16LE(20, 6);
+  central.writeUInt16LE(0, 8);
+  central.writeUInt16LE(0, 10);
+  central.writeUInt16LE(0, 12);
+  central.writeUInt16LE(0, 14);
+  central.writeUInt32LE(crc, 16);
+  central.writeUInt32LE(content.length, 20);
+  central.writeUInt32LE(content.length, 24);
+  central.writeUInt16LE(name.length, 28);
+  central.writeUInt16LE(0, 30);
+  central.writeUInt16LE(0, 32);
+  central.writeUInt16LE(0, 34);
+  central.writeUInt16LE(0, 36);
+  central.writeUInt32LE(0, 38);
+  central.writeUInt32LE(0, 42);
+
+  const end = Buffer.alloc(22);
+  const centralSize = central.length + name.length;
+  const centralOffset = local.length + name.length + content.length;
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(0, 4);
+  end.writeUInt16LE(0, 6);
+  end.writeUInt16LE(1, 8);
+  end.writeUInt16LE(1, 10);
+  end.writeUInt32LE(centralSize, 12);
+  end.writeUInt32LE(centralOffset, 16);
+  end.writeUInt16LE(0, 20);
+
+  return Buffer.concat([local, name, content, central, name, end]);
+}
 
 async function readCatalog(root: string): Promise<Record<string, {
   crc32: string;
@@ -332,6 +383,55 @@ describe("local storage", () => {
       assert.equal(await fs.readFile(path.join(next, ROM_PATHS), "utf8").then((text) => text.includes(loose)), true);
       await storage.relocateLibrary(root);
       await fs.rm(next, { recursive: true, force: true });
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+      await fs.rm(scan, { recursive: true, force: true });
+    }
+  });
+
+  it("reads scanned ROM bytes from the original path or zip member", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "emucapsule-storage-"));
+    const scan = await fs.mkdtemp(path.join(os.tmpdir(), "emucapsule-scan-"));
+    try {
+      const storage = new LocalStorageService(root);
+      const payload = Buffer.from("123456789");
+      const loose = path.join(scan, "mario.nes");
+      const archive = path.join(scan, "mario.zip");
+      const missing = path.join(scan, "gone.nes");
+      await fs.writeFile(loose, payload);
+      await fs.writeFile(archive, storedZip("mario.nes", payload));
+      const md5 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+      await storage.recordRomPaths([
+        {
+          md5,
+          paths: [
+            { path: missing, fileName: "mario.nes" },
+            { path: archive, fileName: "mario.nes", archive: "zip" },
+            { path: loose, fileName: "mario.nes" },
+          ],
+        },
+      ]);
+      assert.equal(await storage.hasExistingRomPath(md5), true);
+      const first = await storage.firstExistingRomPath(md5);
+      assert.ok(first);
+      assert.equal([archive, loose].includes(first.path), true);
+      for (const record of [
+        { path: loose, fileName: "mario.nes" },
+        { path: archive, fileName: "mario.nes", archive: "zip" as const },
+      ]) {
+        const opened = await storage.openScannedRom(record);
+        try {
+          assert.equal(opened.size, payload.length);
+          assert.equal((await collect(await opened.read())).toString(), "123456789");
+          assert.equal((await collect(await opened.read({ start: 2, end: 4 }))).toString(), "345");
+        } finally {
+          await opened.dispose();
+        }
+      }
+      await storage.removeRomPaths(md5);
+      assert.equal(await storage.hasExistingRomPath(md5), false);
+      assert.deepEqual(await storage.readRomPaths(md5), []);
+      assert.equal(await fs.readFile(loose, "utf8"), "123456789");
     } finally {
       await fs.rm(root, { recursive: true, force: true });
       await fs.rm(scan, { recursive: true, force: true });

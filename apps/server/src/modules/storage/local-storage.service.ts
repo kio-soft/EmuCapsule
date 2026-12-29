@@ -6,6 +6,7 @@ import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createReadStream, createWriteStream } from "node:fs";
 import { ApiError } from "../../common/errors";
+import { collectPayloadFiles } from "../cloud-link/archive";
 import {
   isLegacyRomKey,
   isMd5RomKey,
@@ -14,6 +15,7 @@ import {
   StorageService,
   type ByteRange,
   type Checksums,
+  type OpenedRomFile,
   type RomPathRecord,
   type StagedObject,
   type StorageInput,
@@ -21,6 +23,8 @@ import {
   type StoredCloudLink,
   type StoredObject,
 } from "./storage.service";
+
+const SCANNED_EXTRACT_LIMIT = Number.MAX_SAFE_INTEGER;
 
 const CRC_TABLE = (() => {
   const table = new Uint32Array(256);
@@ -641,10 +645,32 @@ export class LocalStorageService extends StorageService {
     });
   }
 
-  removeRomFileName(key: string, fileName: string): Promise<void> {
+  hasRomCatalog(md5: string): Promise<boolean> {
     return this.exclusive(async () => {
-      const md5 = this.md5FromKey(key);
-      if (!md5) return;
+      if (!this.isMd5(md5)) return false;
+      const catalog = await this.loadCatalog();
+      return Boolean(catalog[md5]);
+    });
+  }
+
+  recordRomFileNamesByMd5(
+    md5: string,
+    fileNames: string[],
+    known: Partial<Checksums> = {},
+  ): Promise<void> {
+    return this.exclusive(async () => {
+      if (!this.isMd5(md5)) return;
+      await this.recordRomFileNamesNow(md5, fileNames, known, null);
+    });
+  }
+
+  removeRomFileName(key: string, fileName: string): Promise<void> {
+    return this.removeRomFileNameByMd5(this.md5FromKey(key) ?? "", fileName);
+  }
+
+  removeRomFileNameByMd5(md5: string, fileName: string): Promise<void> {
+    return this.exclusive(async () => {
+      if (!this.isMd5(md5)) return;
       const catalog = await this.loadCatalog();
       const current = catalog[md5];
       if (!current) return;
@@ -732,6 +758,104 @@ export class LocalStorageService extends StorageService {
       const index = await this.loadPathIndex();
       if (await this.prunePathIndex(index)) await this.savePathIndex(index);
     });
+  }
+
+  hasExistingRomPath(md5: string): Promise<boolean> {
+    return this.exclusive(async () => Boolean(await this.firstExistingRomPathNow(md5)));
+  }
+
+  firstExistingRomPath(md5: string): Promise<RomPathRecord | null> {
+    return this.exclusive(() => this.firstExistingRomPathNow(md5));
+  }
+
+  private async firstExistingRomPathNow(md5: string): Promise<RomPathRecord | null> {
+    if (!this.isMd5(md5)) return null;
+    const index = await this.loadPathIndex();
+    for (const record of index[md5] ?? []) {
+      if (await this.scannedFileExists(record.path)) return { ...record };
+    }
+    return null;
+  }
+
+  openScannedRom(record: RomPathRecord): Promise<OpenedRomFile> {
+    return this.openScannedRomNow(record);
+  }
+
+  removeRomPaths(md5: string): Promise<void> {
+    return this.exclusive(async () => {
+      if (!this.isMd5(md5)) return;
+      const index = await this.loadPathIndex();
+      if (!index[md5]) return;
+      delete index[md5];
+      await this.savePathIndex(index);
+    });
+  }
+
+  private async openScannedRomNow(record: RomPathRecord): Promise<OpenedRomFile> {
+    const normalized = this.normalizePathRecord(record);
+    if (!normalized || !(await this.scannedFileExists(normalized.path))) {
+      throw new ApiError(404, "FILE_NOT_FOUND", "找不到存储的文件");
+    }
+    if (normalized.archive !== "zip") {
+      return this.openAbsoluteFile(normalized.path);
+    }
+    await fs.mkdir(this.temp, { recursive: true });
+    const workDir = await fs.mkdtemp(path.join(this.temp, "rom-read-"));
+    try {
+      const payload = await collectPayloadFiles(
+        normalized.path,
+        path.basename(normalized.path),
+        workDir,
+        SCANNED_EXTRACT_LIMIT,
+      );
+      const inner = payload.files.find((file) => file.fileName === normalized.fileName);
+      if (!inner) {
+        throw new ApiError(404, "FILE_NOT_FOUND", "找不到存储的文件");
+      }
+      const opened = await this.openAbsoluteFile(inner.path);
+      return {
+        size: opened.size,
+        read: opened.read,
+        dispose: async () => {
+          await opened.dispose();
+          await fs.rm(workDir, { recursive: true, force: true });
+        },
+      };
+    } catch (error) {
+      await fs.rm(workDir, { recursive: true, force: true });
+      if (error instanceof ApiError && error.getStatus() === 404) throw error;
+      throw new ApiError(404, "FILE_NOT_FOUND", "找不到存储的文件");
+    }
+  }
+
+  private async openAbsoluteFile(filePath: string): Promise<OpenedRomFile> {
+    let handle: fs.FileHandle;
+    try {
+      handle = await fs.open(filePath, "r");
+    } catch (error) {
+      if (errorCode(error) === "ENOENT") {
+        throw new ApiError(404, "FILE_NOT_FOUND", "找不到存储的文件");
+      }
+      throw error;
+    }
+    try {
+      const stat = await handle.stat();
+      if (!stat.isFile()) {
+        throw new ApiError(404, "FILE_NOT_FOUND", "找不到存储的文件");
+      }
+      await handle.close();
+      return {
+        size: stat.size,
+        read: async (range) => {
+          const next = await fs.open(filePath, "r");
+          return next.createReadStream(range ? { start: range.start, end: range.end } : undefined);
+        },
+        dispose: async () => undefined,
+      };
+    } catch (error) {
+      await handle.close().catch(() => undefined);
+      throw error;
+    }
   }
 
   private normalizePathRecord(value: unknown): RomPathRecord | null {
