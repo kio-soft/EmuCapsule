@@ -8,7 +8,7 @@
     "build": "nest build",
     "start": "node dist/main.js",
     "lint": "tsc --noEmit -p tsconfig.json",
-    "test": "tsx --test src/config/env.test.ts src/modules/storage/storage.test.ts src/modules/cloud-link/cloud-link.test.ts src/modules/scrape/adapters/adapters.test.ts src/modules/scrape/scrape-mapping.test.ts",
+    "test": "tsx --test src/config/env.test.ts src/modules/storage/storage.test.ts src/modules/rom/rom-scan-import.test.ts src/modules/cloud-link/cloud-link.test.ts src/modules/scrape/adapters/adapters.test.ts src/modules/scrape/scrape-mapping.test.ts",
     "prisma:generate": "node scripts/prisma-generate.mjs",
     "prisma:migrate": "prisma migrate deploy",
     "db:seed": "prisma db seed"

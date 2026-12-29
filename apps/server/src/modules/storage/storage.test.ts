@@ -356,6 +356,10 @@ describe("local storage", () => {
         await storage.recordRomCatalogByMd5(scannedMd5, { ...checksums, sha1: "0".repeat(40) }, ["other.nes"]),
         false,
       );
+      assert.equal(
+        await storage.recordRomCatalogByMd5(scannedMd5, { ...checksums, size: 10 }, ["other.nes"]),
+        false,
+      );
       catalog = await readCatalog(root);
       assert.deepEqual(catalog[scannedMd5]?.fileNames, ["mario.nes"]);
 
