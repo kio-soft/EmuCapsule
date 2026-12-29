@@ -8,7 +8,13 @@ import {
   type PlatformDto,
 } from "@emucapsule/shared";
 import { enc, errorMessage, get, getAll, post, settings } from "../../api/client";
-import type { GameSummary, Release, RomSummary } from "../../api/types";
+import type {
+  GameSummary,
+  Release,
+  RomScanImportResult,
+  RomSummary,
+  ServerSettings,
+} from "../../api/types";
 import AuthMedia from "../../components/AuthMedia.vue";
 import Modal from "../../components/Modal.vue";
 import Pagination from "../../components/Pagination.vue";
@@ -161,8 +167,11 @@ const saving = ref(false);
 const formError = ref("");
 const newGame = ref({ title: "", platformId: "", releaseYear: "" as string | number, description: "" });
 const romPlatform = ref("");
-const romFile = ref<File | null>(null);
 const uploaded = ref<RomSummary | null>(null);
+const scanDirsReady = ref<boolean | null>(null);
+const scanResult = ref<RomScanImportResult | null>(null);
+const createdRoms = ref<RomSummary[]>([]);
+const selectedCreatedRom = ref("");
 const attachReleases = ref<Release[]>([]);
 const attachRelease = ref("");
 const externalRom = ref({
@@ -179,8 +188,12 @@ function openDialog(kind: "game" | "rom" | "external"): void {
   const platformId = q("platformId") || platforms.value[0]?.id || "";
   newGame.value = { title: "", platformId, releaseYear: "", description: "" };
   romPlatform.value = platformId;
-  romFile.value = null;
   uploaded.value = null;
+  scanDirsReady.value = null;
+  scanResult.value = null;
+  createdRoms.value = [];
+  selectedCreatedRom.value = "";
+  if (kind === "rom") void loadScanDirs();
   attachingExisting.value = false;
   mergeDuplicates.value = false;
   releasesLoaded.value = false;
@@ -202,9 +215,30 @@ const mergeDuplicates = ref(false);
 
 function closeDialog(): void {
   if (saving.value) return;
+  const shouldReload = Boolean(uploaded.value || scanResult.value);
   dialog.value = null;
-  if (uploaded.value) void unattached.value?.load();
+  if (shouldReload) void unattached.value?.load();
 }
+
+async function loadScanDirs(): Promise<void> {
+  scanDirsReady.value = null;
+  formError.value = "";
+  try {
+    const current = await get<ServerSettings>("/settings");
+    if (dialog.value === "rom" && !attachingExisting.value) {
+      scanDirsReady.value = (current.romScanDirs ?? []).length > 0;
+    }
+  } catch (caught) {
+    if (dialog.value === "rom" && !attachingExisting.value) {
+      formError.value = errorMessage(caught);
+    }
+  }
+}
+
+const attachTarget = computed(() => {
+  if (attachingExisting.value || dialog.value === "external") return uploaded.value;
+  return createdRoms.value.find((rom) => rom.id === selectedCreatedRom.value) ?? null;
+});
 
 async function openAttachExisting(rom: RomSummary, merge = false): Promise<void> {
   openDialog("rom");
@@ -247,21 +281,38 @@ async function createGame(): Promise<void> {
   }
 }
 
-async function uploadRom(): Promise<void> {
-  if (!romFile.value) {
-    formError.value = "请选择 ROM 文件";
+async function scanRoms(): Promise<void> {
+  if (scanDirsReady.value !== true) {
+    formError.value = "尚未配置扫描目录。请先到设置页添加扫描目录。";
+    return;
+  }
+  if (!romPlatform.value) {
+    formError.value = "请选择平台";
     return;
   }
   saving.value = true;
   formError.value = "";
   try {
-    const body = new FormData();
-    body.append("platformId", romPlatform.value);
-    body.append("file", romFile.value);
-    uploaded.value = await post<RomSummary>("/roms", body);
+    const before = new Set(
+      (await getAll<RomSummary>("/roms", { unattached: true, platformId: romPlatform.value })).map(
+        (rom) => rom.id,
+      ),
+    );
+    const result = await post<RomScanImportResult>("/roms/import-scan", {
+      platformId: romPlatform.value,
+    });
+    scanResult.value = result;
+    const after = await getAll<RomSummary>("/roms", {
+      unattached: true,
+      platformId: romPlatform.value,
+    });
+    createdRoms.value = after.filter((rom) => !before.has(rom.id));
+    selectedCreatedRom.value = createdRoms.value[0]?.id ?? "";
     await loadAttachReleases();
+    void unattached.value?.load();
   } catch (caught) {
     formError.value = errorMessage(caught);
+    if (formError.value.includes("扫描目录")) scanDirsReady.value = false;
   } finally {
     saving.value = false;
   }
@@ -293,17 +344,25 @@ async function addExternalRom(): Promise<void> {
 }
 
 async function attach(): Promise<void> {
-  if (!uploaded.value || !attachRelease.value) return;
+  const rom = attachTarget.value;
+  if (!rom || !attachRelease.value) return;
   saving.value = true;
   formError.value = "";
   try {
     await post(
-      `/releases/${enc(attachRelease.value)}/roms/${enc(uploaded.value.id)}`,
+      `/releases/${enc(attachRelease.value)}/roms/${enc(rom.id)}`,
       mergeDuplicates.value ? { mergeDuplicates: true } : {},
     );
     notify("ROM 已关联到发行");
-    dialog.value = null;
     void unattached.value?.load();
+    if (scanResult.value && !attachingExisting.value) {
+      createdRoms.value = createdRoms.value.filter((item) => item.id !== rom.id);
+      selectedCreatedRom.value = createdRoms.value[0]?.id ?? "";
+      attachRelease.value = "";
+      if (!createdRoms.value.length) dialog.value = null;
+    } else {
+      dialog.value = null;
+    }
   } catch (caught) {
     formError.value = errorMessage(caught);
   } finally {
@@ -329,7 +388,7 @@ watch(
         <p class="muted">{{ total }} 款游戏 · {{ platforms.length }} 个平台</p>
       </div>
       <div class="row">
-        <button type="button" @click="openDialog('rom')">上传 ROM</button>
+        <button type="button" @click="openDialog('rom')">扫描 ROM</button>
         <button type="button" @click="openDialog('external')">添加外部 ROM</button>
         <button type="button" class="primary" @click="openDialog('game')">添加游戏</button>
       </div>
@@ -503,30 +562,45 @@ watch(
     <Modal
       v-if="dialog === 'rom' || dialog === 'external'"
       :title="
-        attachingExisting ? '关联 ROM' : dialog === 'external' ? '添加外部 ROM' : '上传 ROM'
+        attachingExisting ? '关联 ROM' : dialog === 'external' ? '添加外部 ROM' : '扫描 ROM'
       "
       @close="closeDialog"
     >
-      <form v-if="!uploaded && dialog === 'rom'" class="form" @submit.prevent="uploadRom">
+      <form
+        v-if="!scanResult && !uploaded && dialog === 'rom'"
+        class="form"
+        @submit.prevent="scanRoms"
+      >
+        <p v-if="scanDirsReady === null && !formError" class="muted small-text">正在读取扫描目录…</p>
+        <p v-else-if="scanDirsReady === false" class="muted">
+          尚未配置扫描目录。请先到
+          <RouterLink to="/settings" @click="closeDialog">设置</RouterLink>
+          页添加要扫描的绝对路径。
+        </p>
+        <p v-else-if="scanDirsReady" class="muted small-text">
+          将按设置页已保存的扫描目录导入 ROM。文件留在原处，不会复制进仓库。
+        </p>
         <label>
           平台
-          <select v-model="romPlatform" required>
+          <select v-model="romPlatform" required :disabled="scanDirsReady !== true">
             <option v-for="p in platforms" :key="p.id" :value="p.id">{{ p.name }}</option>
           </select>
         </label>
-        <label>
-          ROM 文件
-          <input
-            type="file"
-            required
-            @change="romFile = ($event.target as HTMLInputElement).files?.[0] ?? null"
-          />
-        </label>
-        <p v-if="formError" class="alert error">{{ formError }}</p>
+        <p v-if="formError" class="alert error">
+          {{ formError }}
+          <button
+            v-if="scanDirsReady === null"
+            type="button"
+            :disabled="saving"
+            @click="loadScanDirs"
+          >
+            重试
+          </button>
+        </p>
         <div class="form-actions">
           <button type="button" :disabled="saving" @click="closeDialog">取消</button>
-          <button type="submit" class="primary" :disabled="saving">
-            {{ saving ? "正在上传…" : "上传" }}
+          <button type="submit" class="primary" :disabled="saving || scanDirsReady !== true">
+            {{ saving ? "正在扫描…" : "开始扫描" }}
           </button>
         </div>
       </form>
@@ -559,17 +633,72 @@ watch(
           </button>
         </div>
       </form>
+      <div v-else-if="scanResult && !attachingExisting" class="form">
+        <p>
+          扫描完成。检查了 {{ scanResult.scanned }} 个文件，新建 {{ scanResult.created }} 条记录，补记
+          {{ scanResult.fileNamesAdded }} 个文件名。
+        </p>
+        <div v-if="scanResult.skipped.length">
+          <p class="muted small-text">跳过 {{ scanResult.skipped.length }} 项：</p>
+          <ul class="delete-list">
+            <li v-for="item in scanResult.skipped" :key="`${item.path}:${item.reason}`" class="break">
+              {{ item.path }} · {{ item.reason }}
+            </li>
+          </ul>
+        </div>
+        <div v-if="scanResult.failed.length">
+          <p class="muted small-text">失败 {{ scanResult.failed.length }} 项：</p>
+          <ul class="delete-list">
+            <li v-for="item in scanResult.failed" :key="`${item.path}:${item.reason}`" class="break">
+              {{ item.path }} · {{ item.reason }}
+            </li>
+          </ul>
+        </div>
+        <p v-if="createdRoms.length" class="muted small-text">
+          新建的未关联 ROM 可以挂到发行，也可以留在「未关联的 ROM」。
+        </p>
+        <p v-else class="muted small-text">
+          这次没有新建未关联 ROM。已入库的记录会保留在「未关联的 ROM」或原有发行中。
+        </p>
+        <template v-if="createdRoms.length">
+          <label>
+            新建的 ROM
+            <select v-model="selectedCreatedRom">
+              <option v-for="rom in createdRoms" :key="rom.id" :value="rom.id">
+                {{ rom.fileName }}
+              </option>
+            </select>
+          </label>
+          <p v-if="releasesLoaded && !attachReleases.length" class="muted small-text">
+            这个平台还没有发行。ROM 会保留在仓库主页的「未关联的 ROM」中。
+          </p>
+          <label>
+            关联到发行
+            <select v-model="attachRelease">
+              <option value="">请选择发行</option>
+              <option v-for="r in attachReleases" :key="r.id" :value="r.id">
+                {{ r.title }}（{{ label(regionLabels, r.region) }} · {{ label(variantLabels, r.variantType) }}）
+              </option>
+            </select>
+          </label>
+        </template>
+        <p v-if="formError" class="alert error">{{ formError }}</p>
+        <div class="form-actions">
+          <button type="button" :disabled="saving" @click="closeDialog">完成</button>
+          <button
+            v-if="createdRoms.length"
+            type="button"
+            class="primary"
+            :disabled="saving || !attachRelease || !selectedCreatedRom"
+            @click="attach"
+          >
+            关联
+          </button>
+        </div>
+      </div>
       <div v-else-if="uploaded" class="form">
         <p>
-          <template v-if="!attachingExisting">
-            {{
-              dialog === "external"
-                ? "外部 ROM 已登记。"
-                : uploaded.deduplicated
-                  ? "相同文件已在库中，本次已登记为新记录。"
-                  : "ROM 上传完成。"
-            }}
-          </template>
+          <template v-if="!attachingExisting">外部 ROM 已登记。</template>
           <strong>{{ uploaded.fileName }}</strong>
         </p>
         <p v-if="mergeDuplicates" class="muted small-text">

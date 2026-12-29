@@ -101,26 +101,26 @@ function otherNames(rom: MissingRom): string[] {
 <template>
   <div class="panel missing-roms">
     <div class="section-head">
-      <h2>仓库目录扫描</h2>
+      <h2>缺失文件检查</h2>
       <button type="button" class="primary" :disabled="!session.token || scanning || deleting" @click="scan">
-        {{ scanning ? "正在扫描…" : "扫描不存在的 ROM" }}
+        {{ scanning ? "正在检查…" : "检查缺失文件" }}
       </button>
     </div>
     <p class="muted small-text">
-      扫描游戏仓库目录，找出登记过仓库文件、但文件已经不在目录中的 ROM。没有仓库内文件的外部 ROM 不会列入。扫描只列出结果，是否删除由你决定。
+      检查仓库里的文件和扫描路径，找出已经找不到的 ROM。仓库文件已经不在，或扫描路径全部找不到时，会列入结果。只有网盘链接、从未写入路径索引的外部 ROM 不会列入。检查只列出结果，是否删除由你决定，也不会删除用户原文件。
     </p>
-    <p v-if="!session.token" class="muted">登录后可扫描仓库目录。</p>
+    <p v-if="!session.token" class="muted">登录后可检查缺失文件。</p>
     <p v-else-if="error" class="alert error">
       {{ error }}
       <button type="button" @click="scan">重试</button>
     </p>
-    <p v-else-if="scanned === null" class="muted">尚未扫描。</p>
+    <p v-else-if="scanned === null" class="muted">尚未检查。</p>
     <p v-else-if="!missing.length" class="muted">
-      已检查 {{ scanned }} 个仓库内 ROM，没有发现文件缺失的记录。
+      已检查 {{ scanned }} 个 ROM，没有发现仓库文件或扫描路径缺失的记录。
     </p>
     <template v-else>
       <p class="muted">
-        已检查 {{ scanned }} 个仓库内 ROM，发现 {{ missing.length }} 个文件缺失。勾选后可删除对应记录。
+        已检查 {{ scanned }} 个 ROM，发现 {{ missing.length }} 个文件缺失。勾选后可删除对应记录。
       </p>
       <div class="row between missing-roms-toolbar">
         <label class="check">
@@ -176,7 +176,7 @@ function otherNames(rom: MissingRom): string[] {
     <Modal v-if="confirming" title="删除文件缺失的 ROM" @close="closeDelete">
       <form class="form" @submit.prevent="removeSelected">
         <p>
-          确定删除所选的 {{ selectedRoms.length }} 个 ROM 吗？这些记录对应的文件已经不在仓库目录中。删除后记录、媒体和网盘链接会一并去掉，此操作无法撤销。
+          确定删除所选的 {{ selectedRoms.length }} 个 ROM 吗？这些记录对应的仓库文件已经不在，或扫描路径已经全部找不到。删除后记录、媒体和网盘链接会一并去掉，用户原文件会保留，此操作无法撤销。
         </p>
         <ul class="delete-list">
           <li v-for="rom in selectedRoms" :key="rom.id" class="break">

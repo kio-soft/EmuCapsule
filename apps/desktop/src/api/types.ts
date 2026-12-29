@@ -80,6 +80,25 @@ export interface RomScanResult {
   missing: MissingRom[];
 }
 
+export interface RomScanIssue {
+  path: string;
+  reason: string;
+}
+
+export interface RomScanImportResult {
+  scanned: number;
+  created: number;
+  fileNamesAdded: number;
+  skipped: RomScanIssue[];
+  failed: RomScanIssue[];
+}
+
+export interface ServerSettings {
+  libraryDir: string;
+  defaultLibraryDir?: string;
+  romScanDirs: string[];
+}
+
 export interface ReleaseDetail extends Release {
   roms: RomSummary[];
   cloudLinkCount: number;

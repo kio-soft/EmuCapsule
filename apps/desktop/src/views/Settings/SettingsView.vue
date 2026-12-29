@@ -13,7 +13,7 @@ import {
   settings,
 } from "../../api/client";
 import { fetchHealth } from "../../api/health";
-import type { ScrapeSource } from "../../api/types";
+import type { ScrapeSource, ServerSettings } from "../../api/types";
 import LoginForm from "../../components/LoginForm.vue";
 import MissingRoms from "../../components/MissingRoms.vue";
 import { healthLabel } from "../../health-label";
@@ -36,21 +36,39 @@ async function chooseDirectory(field: "downloadDir" | "downloadTempDir"): Promis
 async function loadLibrary(): Promise<void> {
   if (!session.token) {
     libraryDir.value = "";
+    scanDirs.value = [];
+    savedScanDirs.value = [];
     return;
   }
   try {
-    const current = await get<{ libraryDir: string }>("/settings");
+    const current = await get<ServerSettings>("/settings");
     libraryDir.value = current.libraryDir;
     savedLibraryDir.value = current.libraryDir;
+    scanDirs.value = [...(current.romScanDirs ?? [])];
+    savedScanDirs.value = [...(current.romScanDirs ?? [])];
   } catch (caught) {
     error.value = errorMessage(caught);
   }
+}
+
+function normalizeScanDirs(dirs: string[]): string[] {
+  return dirs.map((dir) => dir.trim()).filter(Boolean);
+}
+
+function addScanDir(): void {
+  scanDirs.value = [...scanDirs.value, ""];
+}
+
+function removeScanDir(index: number): void {
+  scanDirs.value = scanDirs.value.filter((_, item) => item !== index);
 }
 
 const health = useHealthStore();
 const form = ref({ ...settings });
 const libraryDir = ref("");
 const savedLibraryDir = ref("");
+const scanDirs = ref<string[]>([]);
+const savedScanDirs = ref<string[]>([]);
 const error = ref("");
 const connection = ref("");
 const testing = ref(false);
@@ -93,12 +111,23 @@ async function save(): Promise<void> {
     saveSettings({ ...form.value, concurrency: Number(form.value.concurrency) });
     form.value = { ...settings };
     const nextLibrary = libraryDir.value.trim();
-    if (session.token && nextLibrary && nextLibrary !== savedLibraryDir.value) {
-      const current = await api<{ libraryDir: string }>("PATCH", "/settings", {
-        body: { libraryDir: nextLibrary },
-      });
-      libraryDir.value = current.libraryDir;
-      savedLibraryDir.value = current.libraryDir;
+    const nextScanDirs = normalizeScanDirs(scanDirs.value);
+    const scanDirsChanged =
+      nextScanDirs.length !== savedScanDirs.value.length ||
+      nextScanDirs.some((dir, index) => dir !== savedScanDirs.value[index]);
+    if (session.token) {
+      const body: { libraryDir?: string; romScanDirs?: string[] } = {};
+      if (nextLibrary && nextLibrary !== savedLibraryDir.value) body.libraryDir = nextLibrary;
+      if (scanDirsChanged) body.romScanDirs = nextScanDirs;
+      if (body.libraryDir || body.romScanDirs) {
+        const current = await api<ServerSettings>("PATCH", "/settings", { body });
+        libraryDir.value = current.libraryDir;
+        savedLibraryDir.value = current.libraryDir;
+        scanDirs.value = [...(current.romScanDirs ?? [])];
+        savedScanDirs.value = [...(current.romScanDirs ?? [])];
+      } else {
+        scanDirs.value = [...savedScanDirs.value];
+      }
     }
     notify(previous !== settings.serverUrl ? "设置已保存，请登录新的服务端" : "设置已保存");
     void health.refresh();
@@ -149,6 +178,28 @@ watch(() => session.token, () => {
       <p class="muted small-text">
         ROM 和媒体文件保存在这个目录。修改后，服务端会把现有文件迁到新目录；新目录必须为空，并且使用绝对路径。
       </p>
+      <div class="form-field">
+        <span>扫描目录</span>
+        <p class="muted small-text">
+          主页的「扫描 ROM」会递归扫描这些目录。每条必须是已经存在的绝对路径。文件留在原处，不会复制进仓库。桌面端手填路径，没有系统目录选择器。
+        </p>
+        <div v-for="(_, index) in scanDirs" :key="index" class="row">
+          <input
+            v-model="scanDirs[index]"
+            class="grow"
+            :disabled="!session.token"
+            :aria-label="`扫描目录 ${index + 1}`"
+            placeholder="例如 /home/user/roms 或 D:\Games\FC"
+          />
+          <button type="button" :disabled="!session.token" @click="removeScanDir(index)">删除</button>
+        </div>
+        <p v-if="!scanDirs.length" class="muted">
+          {{ session.token ? "尚未添加扫描目录。" : "登录后可维护扫描目录。" }}
+        </p>
+        <div>
+          <button type="button" :disabled="!session.token" @click="addScanDir">添加目录</button>
+        </div>
+      </div>
       <label>
         服务端地址
         <div class="row">
@@ -258,7 +309,7 @@ watch(() => session.token, () => {
       <div class="form-actions">
         <button
           type="button"
-          @click="form = { ...settings }; libraryDir = savedLibraryDir; error = ''"
+          @click="form = { ...settings }; libraryDir = savedLibraryDir; scanDirs = [...savedScanDirs]; error = ''"
         >
           还原
         </button>

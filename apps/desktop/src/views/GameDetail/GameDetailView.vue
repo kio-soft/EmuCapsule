@@ -308,8 +308,6 @@ const romQuery = ref("");
 const romOptions = ref<RomSummary[]>([]);
 const selectedRom = ref("");
 const discNumber = ref<string | number>("");
-const uploadFile = ref<File | null>(null);
-const attachMode = ref<"existing" | "upload">("existing");
 
 async function searchRoms(): Promise<void> {
   if (!game.value || !targetRelease.value) return;
@@ -333,8 +331,6 @@ function openAttach(release: ReleaseDetail): void {
   romOptions.value = [];
   selectedRom.value = "";
   discNumber.value = "";
-  uploadFile.value = null;
-  attachMode.value = "existing";
   formError.value = "";
   dialog.value = "attach";
   void searchRoms();
@@ -343,19 +339,7 @@ function openAttach(release: ReleaseDetail): void {
 function attachRom(): Promise<void> {
   return perform(async () => {
     const release = targetRelease.value!;
-    let romId = selectedRom.value;
-    if (attachMode.value === "upload") {
-      if (!uploadFile.value) throw new Error("请选择 ROM 文件");
-      const body = new FormData();
-      body.append("platformId", game.value!.platformId);
-      body.append("file", uploadFile.value);
-      const uploaded = await post<RomSummary>("/roms", body);
-      romId = uploaded.id;
-      // 若后续关联失败，重试时使用已上传的记录。
-      attachMode.value = "existing";
-      romOptions.value = [uploaded, ...romOptions.value];
-      selectedRom.value = uploaded.id;
-    }
+    const romId = selectedRom.value;
     if (!romId) throw new Error("请选择 ROM");
     await post(`/releases/${enc(release.id)}/roms/${enc(romId)}`, {
       ...(discNumber.value !== "" ? { discNumber: Number(discNumber.value) } : {}),
@@ -516,7 +500,7 @@ const dialogTitle = computed(() => {
     case "release":
       return "新建发行";
     case "attach":
-      return "添加 ROM";
+      return "关联已有 ROM";
     case "link":
       return "添加网盘链接";
     case "delete-game":
@@ -684,7 +668,7 @@ const dialogTitle = computed(() => {
             <button type="button" class="small" @click="openLink('release', release.id, release.title)">
               添加整包链接
             </button>
-            <button type="button" class="small" @click="openAttach(release)">添加 ROM</button>
+            <button type="button" class="small" @click="openAttach(release)">关联已有 ROM</button>
           </div>
         </div>
 
@@ -805,51 +789,35 @@ const dialogTitle = computed(() => {
       </form>
 
       <div v-else-if="dialog === 'attach'" class="form">
-        <div class="row">
-          <button type="button" :class="{ active: attachMode === 'existing' }" @click="attachMode = 'existing'">
-            关联已有 ROM
-          </button>
-          <button type="button" :class="{ active: attachMode === 'upload' }" @click="attachMode = 'upload'">
-            上传新 ROM
+        <p class="muted small-text">从同平台已入库的 ROM 中选择，不跨平台。</p>
+        <form class="row" @submit.prevent="searchRoms">
+          <input v-model="romQuery" class="grow" placeholder="搜索同平台的 ROM" aria-label="搜索 ROM" />
+          <button type="submit">搜索</button>
+        </form>
+        <label>
+          ROM
+          <select v-model="selectedRom">
+            <option value="">请选择 ROM</option>
+            <option v-for="r in romOptions" :key="r.id" :value="r.id">
+              {{ r.fileName }}（{{ formatRomSize(r) }}）
+            </option>
+          </select>
+        </label>
+        <div v-if="selectedRom">
+          <button
+            type="button"
+            class="small danger-button"
+            :disabled="saving"
+            @click="openDeleteSelectedRom"
+          >
+            删除所选 ROM
           </button>
         </div>
-        <template v-if="attachMode === 'existing'">
-          <form class="row" @submit.prevent="searchRoms">
-            <input v-model="romQuery" class="grow" placeholder="搜索同平台的 ROM" aria-label="搜索 ROM" />
-            <button type="submit">搜索</button>
-          </form>
-          <label>
-            ROM
-            <select v-model="selectedRom">
-              <option value="">请选择 ROM</option>
-              <option v-for="r in romOptions" :key="r.id" :value="r.id">
-                {{ r.fileName }}（{{ formatRomSize(r) }}）
-              </option>
-            </select>
-          </label>
-          <div v-if="selectedRom">
-            <button
-              type="button"
-              class="small danger-button"
-              :disabled="saving"
-              @click="openDeleteSelectedRom"
-            >
-              删除所选 ROM
-            </button>
-          </div>
-        </template>
-        <label v-else>
-          ROM 文件
-          <input
-            type="file"
-            @change="uploadFile = ($event.target as HTMLInputElement).files?.[0] ?? null"
-          />
-        </label>
         <label>碟号（可选）<input v-model="discNumber" type="number" min="1" /></label>
         <p v-if="formError" class="alert error">{{ formError }}</p>
         <div class="form-actions">
           <button type="button" :disabled="saving" @click="close">取消</button>
-          <button type="button" class="primary" :disabled="saving" @click="attachRom">
+          <button type="button" class="primary" :disabled="saving || !selectedRom" @click="attachRom">
             {{ saving ? "正在保存…" : "保存" }}
           </button>
         </div>
