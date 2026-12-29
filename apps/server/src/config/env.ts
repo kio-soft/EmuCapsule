@@ -21,8 +21,6 @@ export const envSchema = z.object({
   REDIS_URL: z.string().min(1).default("redis://localhost:6379"),
   STORAGE_DRIVER: z.enum(["local", "s3"]).default("local"),
   STORAGE_LOCAL_ROOT: z.string().min(1).default("./data/storage"),
-  CATALOG_ENABLED: z.enum(["true", "false"]).default("true"),
-  CATALOG_DIR: optionalText,
   S3_ENDPOINT: optionalText,
   S3_REGION: optionalText,
   S3_BUCKET: optionalText,

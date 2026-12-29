@@ -7,14 +7,10 @@ export interface GameSummary {
   releaseYear: number | null;
   coverMediaId: string | null;
   releaseCount: number;
-  hasRom?: boolean;
-  hasCloudLink?: boolean;
-  catalogName?: string | null;
 }
 
 export interface GameDetail {
   id: string;
-  catalogKey?: string | null;
   platformId: string;
   title: string;
   sortTitle: string;

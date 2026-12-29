@@ -1,4 +1,3 @@
-import path from "node:path";
 import { parseEnv, type Env } from "./env";
 
 export interface ScraperConfig {
@@ -76,7 +75,6 @@ export interface AppConfig {
   redisUrl: string;
   storageDriver: Env["STORAGE_DRIVER"];
   storageLocalRoot: string;
-  catalog: { directory: string; enabled: boolean; custom: boolean };
   maxUploadBytes: number;
   downloadUrlTtlSeconds: number;
   auth: {
@@ -107,15 +105,6 @@ export function configuration(): AppConfig {
     redisUrl: env.REDIS_URL,
     storageDriver: env.STORAGE_DRIVER,
     storageLocalRoot: env.STORAGE_LOCAL_ROOT,
-    catalog: {
-      enabled: env.CATALOG_ENABLED === "true",
-      custom: Boolean(env.CATALOG_DIR),
-      directory: path.resolve(
-        __dirname,
-        "../../../..",
-        env.CATALOG_DIR || "config/catalogs",
-      ),
-    },
     maxUploadBytes: env.MAX_UPLOAD_SIZE_MB * 1024 * 1024,
     downloadUrlTtlSeconds: env.DOWNLOAD_URL_TTL_SECONDS,
     auth: {

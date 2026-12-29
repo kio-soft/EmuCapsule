@@ -37,7 +37,6 @@ import {
 } from "../../common/validation";
 import { PrismaService, type Tx } from "../../prisma/prisma.service";
 import { StorageCleanupService } from "../storage/storage-cleanup.service";
-import { CatalogService } from "../catalog/catalog.service";
 import { selectCover } from "./cover";
 
 const region = vocabulary("region", REGIONS, "REGION_UNKNOWN");
@@ -100,35 +99,17 @@ interface GameListItem {
   releaseYear: number | null;
   coverMediaId: string | null;
   releaseCount: number;
-  hasRom: boolean;
-  hasCloudLink: boolean;
-  catalogName: string | null;
 }
-
-const visibleRelease: Prisma.ReleaseWhereInput = { catalogHidden: false };
-const romRelease: Prisma.ReleaseWhereInput = {
-  catalogHidden: false,
-  roms: { some: { rom: { storageKey: { not: null } } } },
-};
-const linkRelease: Prisma.ReleaseWhereInput = {
-  catalogHidden: false,
-  OR: [
-    { cloudLinks: { some: {} } },
-    { roms: { some: { rom: { cloudLinks: { some: {} } } } } },
-  ],
-};
 
 @Controller("games")
 export class GameController {
   constructor(
     private readonly prisma: PrismaService,
     private readonly cleanup: StorageCleanupService,
-    private readonly catalog: CatalogService,
   ) {}
 
   @Get()
   async list(@Query() query: QueryParams): Promise<Paginated<GameListItem>> {
-    await this.catalog.sync();
     const { filters, page } = listQuery(query, {
       q: search,
       platformId: id.optional(),
@@ -140,31 +121,12 @@ export class GameController {
       preferredRegion: vocabulary("preferredRegion", REGIONS, "REGION_UNKNOWN").optional(),
       sort: vocabulary("sort", GAME_SORTS).optional(),
       groupBy: vocabulary("groupBy", ["platform"] as const).optional(),
-      availability: vocabulary("availability", ["available", "missing"] as const).optional(),
     });
     const releaseFilter: Prisma.ReleaseWhereInput = {
       ...(filters.region ? { region: filters.region } : {}),
       ...(filters.variantType ? { variantType: filters.variantType } : {}),
     };
-    const conditions: Prisma.GameWhereInput[] = [
-      {
-        OR: [
-          { catalogHidden: false },
-          { releases: { some: { catalogKey: null } } },
-        ],
-      },
-    ];
-    if (filters.availability === "available") {
-      conditions.push({
-        OR: [{ releases: { some: romRelease } }, { releases: { some: linkRelease } }],
-      });
-    } else if (filters.availability === "missing") {
-      conditions.push({
-        releases: { none: { OR: [romRelease, linkRelease] } },
-      });
-    }
     const where: Prisma.GameWhereInput = {
-      AND: conditions,
       ...(filters.platformId ? { platformId: filters.platformId } : {}),
       ...(filters.releaseYear !== undefined
         ? { releaseYear: filters.releaseYear }
@@ -172,7 +134,7 @@ export class GameController {
       ...(filters.developer ? { developer: contains(filters.developer) } : {}),
       ...(filters.publisher ? { publisher: contains(filters.publisher) } : {}),
       ...(Object.keys(releaseFilter).length > 0
-        ? { releases: { some: { ...releaseFilter, ...visibleRelease } } }
+        ? { releases: { some: releaseFilter } }
         : {}),
       ...(filters.q
         ? {
@@ -182,7 +144,7 @@ export class GameController {
               { description: contains(filters.q) },
               { developer: contains(filters.q) },
               { publisher: contains(filters.q) },
-              { releases: { some: { title: contains(filters.q), catalogHidden: false } } },
+              { releases: { some: { title: contains(filters.q) } } },
             ],
           }
         : {}),
@@ -200,13 +162,7 @@ export class GameController {
         skip: page.skip,
         take: page.take,
         include: {
-          _count: { select: { releases: { where: visibleRelease } } },
-          releases: {
-            where: { catalogKey: { not: null }, catalogHidden: false },
-            select: { title: true },
-            orderBy: { createdAt: "asc" },
-            take: 1,
-          },
+          _count: { select: { releases: true } },
           media: {
             where: { mediaType: "cover", status: "stored", storageKey: { not: null } },
             select: { id: true, region: true, source: true, createdAt: true },
@@ -215,23 +171,6 @@ export class GameController {
       }),
       this.prisma.game.count({ where }),
     ]);
-    const ids = games.map((game) => game.id);
-    const [withRoms, withLinks] = ids.length
-      ? await Promise.all([
-          this.prisma.release.findMany({
-            where: { gameId: { in: ids }, ...romRelease },
-            select: { gameId: true },
-            distinct: ["gameId"],
-          }),
-          this.prisma.release.findMany({
-            where: { gameId: { in: ids }, ...linkRelease },
-            select: { gameId: true },
-            distinct: ["gameId"],
-          }),
-        ])
-      : [[], []];
-    const romGames = new Set(withRoms.map((release) => release.gameId));
-    const linkGames = new Set(withLinks.map((release) => release.gameId));
     return paginated(
       games.map((game) => ({
         id: game.id,
@@ -240,9 +179,6 @@ export class GameController {
         releaseYear: game.releaseYear,
         coverMediaId: selectCover(game.media, filters.preferredRegion ?? "cn"),
         releaseCount: game._count.releases,
-        hasRom: romGames.has(game.id),
-        hasCloudLink: linkGames.has(game.id),
-        catalogName: game.releases[0]?.title ?? null,
       })),
       total,
       page,
@@ -273,13 +209,10 @@ export class GameController {
       }>;
     }
   > {
-    await this.catalog.sync();
-    const resolvedId = await this.catalog.resolveGameId(id);
     const game = await this.prisma.game.findUnique({
-      where: { id: resolvedId },
+      where: { id },
       include: {
         releases: {
-          where: visibleRelease,
           orderBy: [{ createdAt: "asc" }, { id: "asc" }],
           include: { _count: { select: { roms: true } } },
         },

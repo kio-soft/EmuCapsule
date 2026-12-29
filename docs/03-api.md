@@ -37,7 +37,7 @@
 
 | 方法 | 路径 | 用途 | 请求 | 响应 |
 | --- | --- | --- | --- | --- |
-| GET | `/api/games` | 分页检索 | `q`、`platformId`、`releaseYear`、`developer`、`publisher`、`region`、`variantType`、`preferredRegion`、`sort`、`groupBy`、`availability`、`page`、`pageSize` | `id`、`title`、`platformId`、`releaseYear`、`coverMediaId`、`releaseCount`、`hasRom`、`hasCloudLink`、`catalogName` |
+| GET | `/api/games` | 分页检索 | `q`、`platformId`、`releaseYear`、`developer`、`publisher`、`region`、`variantType`、`preferredRegion`、`sort`、`groupBy`、`page`、`pageSize` | `id`、`title`、`platformId`、`releaseYear`、`coverMediaId`、`releaseCount` |
 | POST | `/api/games` | 创建游戏 | `title`、`platformId`，可选 `sortTitle`、`description`、`developer`、`publisher`、`releaseYear` | Game |
 | GET | `/api/games/:id` | 游戏详情 | — | Game 字段，加 `releases` 摘要：`id`、`title`、`region`、`variantType`、`romCount` |
 | PATCH | `/api/games/:id` | 更新游戏 | 上列字段的子集 | Game。被改字段记入 `userEditedFields` |
@@ -46,8 +46,6 @@
 `coverMediaId` 由服务端按封面回退规则算好，方便列表不必自己拼媒体。详情里的完整媒体仍走 media 接口。列表的 `region` 和 `variantType` 按游戏下的发行筛选；`preferredRegion` 只影响封面选择，默认 `cn`。
 
 `sort` 可取 `title-asc`（默认）、`title-desc`、`year-desc`、`year-asc`、`created-desc`、`created-asc`、`updated-desc`。年份为空的游戏排在最后。`groupBy=platform` 先按平台 code 排序，再按 `sort` 排序，分页在此顺序上进行。
-
-`availability=available` 筛选已有 ROM 文件或网盘链接的游戏，`availability=missing` 筛选两者都没有的游戏。查询前会同步 [游戏清单配置](02-data-model.md#游戏清单配置)，列表不返回已从清单移除的条目。
 
 游戏下已有关联 ROM 时，更改游戏平台若会造成平台不一致，返回 `422`，错误码 `PLATFORM_MISMATCH`。删除游戏会同时删除它名下的媒体。
 

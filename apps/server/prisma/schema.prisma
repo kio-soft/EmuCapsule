@@ -33,10 +33,6 @@ model Game {
   publisher        String?
   releaseYear      Int?
   userEditedFields String[]     @default([])
-  catalogKey       String?      @unique
-  catalogOwned     Boolean      @default(false)
-  catalogHidden    Boolean      @default(false)
-  catalogTitle     String?
   createdAt        DateTime     @default(now())
   updatedAt        DateTime     @updatedAt
   platform         Platform     @relation(fields: [platformId], references: [id], onDelete: Restrict)
@@ -76,8 +72,6 @@ model Release {
   language         String?
   revision         String?
   userEditedFields String[]       @default([])
-  catalogKey       String?        @unique
-  catalogHidden    Boolean        @default(false)
   createdAt        DateTime       @default(now())
   updatedAt        DateTime       @updatedAt
   game             Game           @relation(fields: [gameId], references: [id], onDelete: Restrict)

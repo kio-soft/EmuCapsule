@@ -115,7 +115,6 @@ async function load(): Promise<void> {
         variantType: q("variantType"),
         releaseYear: q("releaseYear"),
         developer: q("developer"),
-        availability: q("availability"),
         sort: q("sort", "title-asc"),
         groupBy: grouped.value ? "platform" : undefined,
         preferredRegion: settings.preferredRegion,
@@ -324,15 +323,6 @@ watch(
         aria-label="开发商"
         @change="update({ developer: developer.trim() })"
       />
-      <select
-        aria-label="资源状态"
-        :value="q('availability')"
-        @change="update({ availability: valueOf($event) })"
-      >
-        <option value="">全部资源</option>
-        <option value="missing">待补充资源</option>
-        <option value="available">已有资源</option>
-      </select>
       <select aria-label="排序" :value="q('sort', 'title-asc')" @change="update({ sort: valueOf($event) })">
         <option value="title-asc">名称升序</option>
         <option value="title-desc">名称降序</option>
@@ -397,20 +387,9 @@ watch(
             </div>
             <div class="game-info">
               <strong :title="game.title">{{ game.title }}</strong>
-              <span
-                v-if="game.catalogName && game.releaseCount === 1"
-                class="muted catalog-name"
-                :title="game.catalogName"
-              >
-                {{ game.catalogName }}
+              <span class="muted">
+                {{ game.releaseYear ?? "年份未知" }} · {{ game.releaseCount }} 个发行
               </span>
-              <span v-if="!game.catalogName || game.releaseYear !== null || game.releaseCount !== 1" class="muted">
-                <template v-if="game.releaseYear !== null">{{ game.releaseYear }} · </template>{{ game.releaseCount }} {{ game.catalogName ? "个 ROM 条目" : "个发行" }}
-              </span>
-              <span v-if="game.hasRom || game.hasCloudLink" class="muted">
-                {{ [game.hasRom ? "已有 ROM" : "", game.hasCloudLink ? "已有网盘" : ""].filter(Boolean).join(" · ") }}
-              </span>
-              <span v-else class="muted">待补充 ROM 或网盘</span>
             </div>
           </RouterLink>
         </div>

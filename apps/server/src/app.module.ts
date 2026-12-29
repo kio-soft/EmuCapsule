@@ -3,7 +3,6 @@ import { RedisModule } from "./common/redis.service";
 import { AppConfigModule } from "./config/config.module";
 import { AuthModule } from "./modules/auth/auth.module";
 import { AuthCoreModule } from "./modules/auth/auth.service";
-import { CatalogModule } from "./modules/catalog/catalog.module";
 import { CloudLinkModule } from "./modules/cloud-link/cloud-link.module";
 import { DownloadModule } from "./modules/download/download.module";
 import { GameModule } from "./modules/game/game.module";
@@ -25,7 +24,6 @@ import { PrismaModule } from "./prisma/prisma.module";
     AuthCoreModule,
     AuthModule,
     SystemModule,
-    CatalogModule,
     PlatformModule,
     GameModule,
     ReleaseModule,

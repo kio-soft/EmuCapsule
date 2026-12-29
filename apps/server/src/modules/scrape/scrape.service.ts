@@ -382,19 +382,8 @@ export class ScrapeService implements OnApplicationBootstrap, BeforeApplicationS
             job.scope === "game"
               ? { id: { in: job.targetIds } }
               : job.scope === "platform"
-                ? {
-                    platformId: { in: job.targetIds },
-                    OR: [
-                      { catalogHidden: false },
-                      { releases: { some: { catalogKey: null } } },
-                    ],
-                  }
-                : {
-                    OR: [
-                      { catalogHidden: false },
-                      { releases: { some: { catalogKey: null } } },
-                    ],
-                  },
+                ? { platformId: { in: job.targetIds } }
+                : {},
           select: { id: true },
           orderBy: [{ createdAt: "asc" }, { id: "asc" }],
         });
@@ -611,28 +600,8 @@ export class ScrapeService implements OnApplicationBootstrap, BeforeApplicationS
 
   private async loadTarget(tx: Tx | PrismaService, item: ScrapeItem): Promise<LoadedTarget | null> {
     if (!item.gameId) return null;
-    let gameId = item.gameId;
-    if (item.scope === "release") {
-      const release = await tx.release.findUnique({
-        where: { id: item.targetId },
-        select: { gameId: true },
-      });
-      if (release) gameId = release.gameId;
-    }
-    const seen = new Set<string>();
-    while (!seen.has(gameId)) {
-      seen.add(gameId);
-      const alias = await tx.game.findUnique({
-        where: { id: gameId },
-        select: { catalogKey: true },
-      });
-      if (!alias?.catalogKey?.startsWith("merged:")) break;
-      const target = alias.catalogKey.split(":")[1];
-      if (!target) break;
-      gameId = target;
-    }
     const game = await tx.game.findUnique({
-      where: { id: gameId },
+      where: { id: item.gameId },
       include: {
         platform: true,
         sources: true,

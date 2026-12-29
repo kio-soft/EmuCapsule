@@ -76,18 +76,6 @@ Release 是 Game 下面的一次发行或变体。
 - 沿该字段走出的链不能成环。
 - 第一期界面只展示直接底本，不要求展开很长的链。
 
-## 游戏清单配置
-
-仓库根目录的 `config/catalogs/` 存放游戏清单。每个 CSV 对应一个平台，文件名是平台 code，例如 `fc.csv`。也支持 `Nintendo - Nintendo Entertainment System.csv`（FC）和 `Nintendo - Super Nintendo Entertainment System.csv`（SFC）这两个文件名。CSV 表头为 `Name EN,Name CN`，默认使用 UTF-8，也支持 GB18030。`Name EN` 必填，`Name CN` 为空时显示英文名。
-
-服务端在查询平台、游戏列表、游戏详情和发行列表时检查这些文件，内容变化后同步到数据库，无需重启。CSV 中的每一行数据对应一个 Release。同一平台上 `Name CN` 相同（去除首尾空白后）的行归入同一个 Game，作为虚拟目录；不同平台的同名游戏分别显示。`Name CN` 为空的行各自单独显示。Release 保留原始英文名，并从名称中解析地区、语言、修订和版本类型。清单不会创建 ROM 文件或网盘链接，操作者可以在游戏详情页为对应发行补充。
-
-手工添加的游戏继续单独显示。已有清单记录会在同步时按中文名归并，发行上已有的 ROM、网盘链接以及游戏媒体和资料随合并保留。修改 CSV 中的中文名后，对应发行会移到新的游戏下。
-
-Game 和 Release 用唯一的 `catalogKey` 标识清单来源。Game 的 `catalogOwned` 表示是否由清单创建，`catalogTitle` 保存上次从清单读取的标题，`catalogHidden` 表示已从清单移除。Release 也有 `catalogHidden`。从 CSV 删除行或删除整个 CSV 后，对应条目隐藏，已补充的 ROM、网盘和媒体仍保留；恢复该行后重新显示。若隐藏的游戏下有手工创建的发行，该游戏继续显示。清单格式错误时请求返回 `422`，错误码 `CATALOG_INVALID`，数据库保持上一次同步的状态。
-
-`CATALOG_DIR` 可指定其他目录，相对路径以仓库根目录为准。`CATALOG_ENABLED=false` 停止读取清单，已同步的数据保持不变。
-
 ## Rom
 
 Rom 是一个文件。
