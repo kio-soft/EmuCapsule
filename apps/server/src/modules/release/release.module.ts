@@ -36,6 +36,7 @@ import {
 import { PrismaService, type Tx } from "../../prisma/prisma.service";
 import { StorageCleanupService } from "../storage/storage-cleanup.service";
 import { StorageService } from "../storage/storage.service";
+import { romFileNames, romHasFile } from "../rom/rom-file";
 
 const region = vocabulary("region", REGIONS, "REGION_UNKNOWN");
 const variantType = vocabulary(
@@ -231,16 +232,11 @@ export class ReleaseController {
       roms: await Promise.all(roms.map(async (link) => ({
         id: link.rom.id,
         fileName: link.rom.fileName,
-        fileNames: [
-          ...new Set([
-            link.rom.fileName,
-            ...(link.rom.storageKey ? await this.storage.readRomFileNames(link.rom.storageKey) : []),
-          ]),
-        ],
+        fileNames: await romFileNames(this.storage, link.rom),
         size: Number(link.rom.size),
         md5: link.rom.md5,
         sha1: link.rom.sha1,
-        hasFile: Boolean(link.rom.storageKey),
+        hasFile: await romHasFile(this.storage, link.rom),
         discNumber: link.discNumber,
         sortOrder: link.sortOrder,
       }))),

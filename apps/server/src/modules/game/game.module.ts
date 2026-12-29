@@ -40,6 +40,7 @@ import { PrismaService, type Tx } from "../../prisma/prisma.service";
 import { CloudLinkStorageService } from "../cloud-link/cloud-link-storage.service";
 import { CloudLinkModule } from "../cloud-link/cloud-link.module";
 import { StorageCleanupService } from "../storage/storage-cleanup.service";
+import { StorageService } from "../storage/storage.service";
 import { selectCover } from "./cover";
 
 const region = vocabulary("region", REGIONS, "REGION_UNKNOWN");
@@ -138,6 +139,7 @@ export class GameController {
     private readonly prisma: PrismaService,
     private readonly cleanup: StorageCleanupService,
     private readonly cloudFiles: CloudLinkStorageService,
+    private readonly storage: StorageService,
   ) {}
 
   @Get()
@@ -306,7 +308,7 @@ export class GameController {
   @HttpCode(204)
   async remove(@Param("id") id: string, @Query() query: QueryParams): Promise<void> {
     const options = parse(deleteSchema, query);
-    const keys = await this.prisma.write(async (tx) => {
+    const deleted = await this.prisma.write(async (tx) => {
       const game = await tx.game.findUnique({
         where: { id },
         include: {
@@ -316,6 +318,7 @@ export class GameController {
       });
       if (!game) throw notFound("GAME", id);
       const keys: Array<string | null> = game.media.map((media) => media.storageKey);
+      const md5s: string[] = [];
       if (game._count.releases > 0) {
         if (!options.cascade) {
           throw new ApiError(409, "GAME_HAS_RELEASES", "这个游戏下仍有发行，无法删除", {
@@ -343,12 +346,13 @@ export class GameController {
         if (options.deleteRoms && romIds.length > 0) {
           const roms = await tx.rom.findMany({
             where: { id: { in: romIds }, releases: { none: {} } },
-            select: { id: true, storageKey: true, media: { select: { storageKey: true } } },
+            select: { id: true, storageKey: true, md5: true, media: { select: { storageKey: true } } },
           });
           if (roms.length > 0) {
             await tx.rom.deleteMany({ where: { id: { in: roms.map((rom) => rom.id) } } });
             for (const rom of roms) {
               keys.push(rom.storageKey, ...rom.media.map((media) => media.storageKey));
+              if (rom.md5) md5s.push(rom.md5);
             }
             await deleteUnattachedDuplicates(tx, roms.map((rom) => rom.storageKey));
           }
@@ -356,9 +360,14 @@ export class GameController {
       }
       await tx.game.delete({ where: { id } });
       await this.cleanup.release(tx, keys);
-      return keys;
+      return { keys, md5s };
     });
-    for (const key of new Set(keys.filter((key): key is string => Boolean(key)))) {
+    for (const md5 of new Set(deleted.md5s)) {
+      if ((await this.prisma.rom.count({ where: { md5 } })) === 0) {
+        await this.storage.removeRomPaths(md5);
+      }
+    }
+    for (const key of new Set(deleted.keys.filter((key): key is string => Boolean(key)))) {
       await this.cloudFiles.syncStorageKey(key);
     }
   }
