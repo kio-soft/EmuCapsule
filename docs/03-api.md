@@ -71,9 +71,14 @@
 | 方法 | 路径 | 用途 | 请求 | 响应 |
 | --- | --- | --- | --- | --- |
 | GET | `/api/roms` | 分页检索 | `q`、`platformId`、`sha1`、`crc32`、`gameId`、`releaseId`、`unattached`、`page`、`pageSize` | `id`、`platformId`、`fileName`、`fileNames`、`hasFile`、`size`、`md5`、`sha1`、`crc32` |
+| GET | `/api/roms/unattached-groups` | 按组分页检索未关联 ROM | `q`、`page`、`pageSize` | 每组 `key` 和 `roms`，`roms` 中每项字段同 `GET /api/roms` |
 | POST | `/api/roms` | 上传并登记 | `multipart`：`file`、`platformId`，可选 `fileName`、`notes` | Rom，含 `crc32`、`md5`、`sha1`、`storageKey` |
 | POST | `/api/roms/external` | 登记外部 ROM | `platformId`、`fileName`、`provider`、`url`，可选 `password`、`note`、`notes`、`size`、`crc32`、`md5`、`sha1` | Rom，并带上新建的单文件 CloudLink |
-| POST | `/api/roms/import-scan` | 按扫描目录导入 ROM | `platformId` | `scanned`、`created`、`fileNamesAdded`、`skipped`、`failed` |
+| POST | `/api/roms/import-scan` | 创建按扫描目录导入 ROM 的后台任务 | `platformId`、`extensions` | `202`，扫描任务 |
+| GET | `/api/roms/import-scan/jobs` | 最近的扫描任务，新的在前 | `page`、`pageSize` | 扫描任务列表 |
+| GET | `/api/roms/import-scan/jobs/:jobId` | 扫描任务的进度和结果 | — | 扫描任务 |
+| GET | `/api/roms/import-scan/jobs/:jobId/unattached-roms` | 该任务新建且仍未关联的 ROM | — | `{ data }`，每项 `id`、`fileName`，不分页 |
+| POST | `/api/roms/import-scan/jobs/:jobId/cancel` | 取消扫描任务 | 无 | 扫描任务 |
 | POST | `/api/roms/scan` | 检查缺失文件 | 无 | `scanned`、`missing`。`missing` 列出仓库文件或扫描路径都已找不到的 ROM |
 | GET | `/api/roms/:id` | ROM 详情 | — | Rom 字段，加所属 Release 摘要、单文件 CloudLink |
 | PATCH | `/api/roms/:id` | 改显示名或备注 | `fileName`、`notes` | Rom。不接受客户端改校验和 |
@@ -87,11 +92,21 @@
 
 `hasFile` 在仓库文件仍存在，或 `rom-paths.json` 中至少有一条仍存在的路径时为 true。`fileNames` 列出该 ROM 当前的文件名以及 `roms.json` 中记录过的其他文件名。只要记录有 MD5，就从 `roms.json` 读取这些名称，不要求有 `storageKey`。`unattached=true` 只返回没有关联任何发行的 ROM，不能与 `gameId` 或 `releaseId` 同时使用。删除 ROM 时，共用同一存储文件且没有关联发行、媒体和网盘链接的重复记录会一并删除；级联删除游戏并删除 ROM 时同样如此。扫描得到、没有 `storageKey` 的 Rom 只删除记录和路径索引，不删除用户原文件。
 
+`GET /api/roms/unattached-groups` 把同平台、SHA-1 相同的未关联 ROM 归为一组，没有 SHA-1 的记录各自一组。组内和组间都按文件名排序，`page`、`pageSize` 和 `meta.total` 按组计算，只检查当前页记录的 `hasFile`。`q` 匹配组内任一记录的 `fileName` 或 `roms.json` 中的别名，忽略大小写，匹配时返回整组。
+
 `POST /api/roms` 仍把文件复制进仓库。相同 MD5 再次上传时复用字节，响应仍是调用者这次登记的 Rom 记录，并带 `deduplicated: true`，便于界面说明没有存两份文件。MD5 相同但 SHA-1 不同时返回 `409`，错误码 `STORAGE_MD5_CONFLICT`。桌面端不再提供上传入口。
 
 `POST /api/roms/external` 不接收文件。它新建一条没有 `storageKey` 的 Rom，并在同一事务里写入一条单文件网盘链接。登记时若还没有仍存在的本地路径，`hasFile` 为 false。`size` 省略时记为 `0`。`provider`、`url` 和提取码规则与 cloud-links 相同。这条记录随后可以像其他 ROM 一样关联到发行。
 
 `POST /api/roms/import-scan` 使用设置里已保存的 `romScanDirs`，按请求中的 `platformId` 递归扫描。普通文件直接计算校验和；zip 解到仓库临时目录后对包内文件计算 MD5，嵌套 zip 再解一层。zip 内文件名用包内文件名。每个 MD5 把仍存在的绝对路径写入 `rom-paths.json`，并按 MD5 更新 `roms.json`：目录中没有该 MD5 时追加 `crc32`、`md5`、`sha1`、`size`、`fileNames`；已有该 MD5 但文件名未记录时并入 `fileNames`。该平台已有相同 MD5 的 Rom 时只补路径和文件名；没有则新建一条 `storageKey` 为空的未关联 Rom。重复扫描不重复建记录。MD5 相同但 SHA-1 或大小不同的文件进入 `skipped`。损坏的 zip、rar、7z 进入 `failed`，不中断整次扫描。`skipped` 与 `failed` 的每一项包含路径和原因。扫描结束后删除临时解压文件，用户目录里的文件保持原样。`scanned` 是检查过的文件数，`created` 是新建 Rom 数，`fileNamesAdded` 是补记文件名的次数。未配置扫描目录时返回 `422`。未知平台返回 `404`，错误码 `PLATFORM_NOT_FOUND`。
+
+`extensions` 是必填的扩展名数组，包含 1 到 50 项，例如 `[".nes", ".fds"]`。开头的点可以省略，比较时忽略大小写。只有扩展名匹配的文件才会导入，普通文件和 zip 内的文件都按这条规则判断。zip 本身总会打开检查，rar 和 7z 仍进入 `failed`，因此 `.zip`、`.rar`、`.7z` 不能写进 `extensions`。扩展名缺失、无效或属于压缩包时返回 `400`，错误码 `VALIDATION_FAILED`。`filtered` 是因扩展名不匹配而忽略的文件数，zip 内的文件逐个计数；这些文件不计算校验和，也不列入 `skipped`。
+
+`POST /api/roms/import-scan` 校验通过后创建后台任务，立即以 `202` 返回任务，不等待扫描结束。任务使用创建时已保存的扫描目录。同一时间只执行一个扫描任务，已有任务在执行时返回 `409`，错误码 `ROM_SCAN_JOB_ACTIVE`，`details.jobId` 是正在执行的任务。
+
+扫描任务包含 `id`、`status`、`phase`、`platformId`、`platformName`、`extensions`、`progress`、`counts`、`result`、`createdRomIds`、`error`、`startedAt` 和 `finishedAt`。`status` 取 `running`、`cancelling`、`completed`、`cancelled`、`failed`。`phase` 取 `discovering`（遍历目录）、`importing`（导入文件）、`finalizing`（整理路径索引）。`progress` 包含 `done`、`total`、`currentPath`、`currentBytes` 和 `currentTotalBytes`：`done` 与 `total` 只统计扩展名匹配的普通文件和压缩包，一个压缩包算一个文件；遍历目录期间 `total` 是目前已找到的数量；两个字节字段表示当前文件的读取进度，无法计量时为 `0`。`counts` 实时给出各项计数，其中 `skipped` 和 `failed` 是数量。`result` 在任务结束后给出，包含上文的 `scanned`、`created`、`fileNamesAdded`、`filtered`、`skipped`、`failed`；`createdRomIds` 同时列出本次新建的 Rom。执行中 `result` 为 `null`，`createdRomIds` 为空。整次扫描中断时 `status` 为 `failed`，原因写在 `error`。
+
+`POST /api/roms/import-scan/jobs/:jobId/cancel` 请求取消，任务先进入 `cancelling`，停下后变为 `cancelled`。取消或中途失败时，已经导入的 ROM 及其路径保留，`result` 给出已完成的部分。任务已经结束时，取消请求原样返回该任务。服务端在内存中保留最近 10 个扫描任务，重启后清空。未知任务返回 `404`，错误码 `ROM_SCAN_JOB_NOT_FOUND`。
 
 `POST /api/roms/scan` 检查缺失文件。带 `storageKey` 的 Rom 对照仓库里的文件。没有 `storageKey`、但 `rom-paths.json` 里记过路径的 Rom，在全部路径都找不到时也列入 `missing`。只有网盘链接、从未写入路径索引的外部 ROM 不进入这次检查。`scanned` 是检查过的记录数。`missing` 中每项包含 `id`、`platformId`、`platformName`、`fileName`、`fileNames`、`size`、`md5`、`sha1`、`crc32`、`storageKey`，以及所属发行摘要：`id`、`gameId`、`gameTitle`、`title`、`region`、`variantType`。没有存储键时 `storageKey` 为空。检查只报告结果，不自动删除记录。操作者确认后，仍用 `DELETE /api/roms/:id` 删除所选记录。
 
@@ -130,7 +145,7 @@
 
 | 方法 | 路径 | 用途 | 请求 | 响应 |
 | --- | --- | --- | --- | --- |
-| GET | `/api/cloud-links` | 全库链接列表 | 可选 `q`、`provider`、`isPrimary`、`ownerType`、`ownerId` | CloudLink 列表 |
+| GET | `/api/cloud-links` | 全库链接列表 | 可选 `q`、`provider`、`isPrimary`、`ownerType`、`ownerId`、`ownerIds` | CloudLink 列表 |
 | POST | `/api/cloud-links` | 新增链接 | `ownerType`（`rom` 或 `release`）、`ownerId`、`provider`、`url`，可选 `password`、`isPrimary`、`note` | CloudLink |
 | GET | `/api/cloud-links/:id` | 链接详情 | — | CloudLink |
 | GET | `/api/roms/:romId/cloud-links` | 单文件链接 | 可选 `q`、`provider`、`isPrimary` | CloudLink 列表 |
@@ -141,6 +156,8 @@
 | DELETE | `/api/cloud-links/:id` | 删除链接 | — | — |
 | POST | `/api/cloud-links/:id/test-download` | 测试下载并按 MD5 补链 | 无 | 下载文件名、是否压缩包、解压后文件的校验和、匹配到的 ROM，以及是否已把该地址加到这些 ROM |
 | POST | `/api/cloud-links/:id/transfer` | 预留转存 | 无 | 第一期固定 `501`，错误码 `TRANSFER_NOT_IMPLEMENTED` |
+
+`GET /api/cloud-links` 的 `ownerIds` 是逗号分隔的 1 到 100 个归属 id，一次返回这些归属下的链接。必须同时提供 `ownerType`，不能与 `ownerId` 同时使用。
 
 `provider` 只能是 `ctfile`、`baidu`、`tianyi`、`115`。提取码一律写入 `password`。同一主人下新的主链接会取消旧的主标记。重复的提供方加规范化 URL 返回已有记录，并在空的 `password` 上补提取码。
 
@@ -199,9 +216,9 @@
 | GET | `/api/settings` | 读取服务端目录 | — | `libraryDir`、`defaultLibraryDir`、`romScanDirs` |
 | PATCH | `/api/settings` | 修改游戏仓库目录或扫描目录 | `libraryDir`、`romScanDirs` 的子集 | 同上 |
 
-`libraryDir` 必须是绝对路径。修改时服务端把当前仓库文件迁到新目录，新目录必须为空。新目录位于当前目录内部，或包含当前目录时，返回 `422`。`roms.json` 和 `rom-paths.json` 随仓库根目录一起迁移。
+`libraryDir` 必须是绝对路径。修改时服务端把当前仓库文件迁到新目录，新目录必须为空。新目录位于当前目录内部，或包含当前目录时，返回 `422`。`roms.json` 和 `rom-paths.json` 随仓库根目录一起迁移。扫描任务执行期间修改 `libraryDir` 返回 `409`，错误码 `ROM_SCAN_JOB_ACTIVE`。
 
-`romScanDirs` 是扫描目录的绝对路径列表，可以为空数组。写入的每一项必须是已经存在的绝对目录，否则返回 `422`。`POST /api/roms/import-scan` 使用这份已保存的列表。
+`romScanDirs` 是扫描目录的绝对路径列表，可以为空数组。写入的每一项必须是已经存在的绝对目录，否则返回 `422`。`POST /api/roms/import-scan` 使用这份已保存的列表；修改列表只影响之后创建的扫描任务。
 
 ## auth
 

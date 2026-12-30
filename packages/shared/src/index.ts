@@ -20,6 +20,13 @@ export {
 } from "./constants/owner";
 export { REGIONS, isRegion, type Region } from "./constants/region";
 export {
+  MAX_ROM_EXTENSIONS,
+  defaultRomExtensions,
+  isArchiveExtension,
+  matchesRomExtension,
+  normalizeRomExtension,
+} from "./constants/rom-extension";
+export {
   SCRAPE_SOURCES,
   UPLOAD_SOURCE,
   isScrapeSourceId,
@@ -33,5 +40,6 @@ export {
 export { type HealthReport, type HealthStatus } from "./types/health";
 export * from "./types/api";
 
+export * from "./types/rom-scan";
 export * from "./types/scrape";
 export * from "./types/emulator";

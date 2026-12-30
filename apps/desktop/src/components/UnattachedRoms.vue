@@ -1,82 +1,110 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
-import type { PlatformDto } from "@emucapsule/shared";
-import { api, ApiError, enc, errorMessage, getAll } from "../api/client";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import type { Paginated, PlatformDto } from "@emucapsule/shared";
+import { api, ApiError, enc, errorMessage, get, getAll } from "../api/client";
 import type { CloudLink, RomSummary } from "../api/types";
 import { formatRomSize, notify } from "../labels";
+import {
+  DEFAULT_UNATTACHED_PAGE_SIZE,
+  fetchUnattachedPage,
+  UNATTACHED_PAGE_SIZES,
+  type UnattachedGroup as RomGroup,
+  type UnattachedGroupData,
+  type UnattachedSource,
+} from "../unattached-roms";
 import CloudLinks from "./CloudLinks.vue";
 import Modal from "./Modal.vue";
+import Pagination from "./Pagination.vue";
 import RomFileNames from "./RomFileNames.vue";
 
 defineProps<{ platforms: Map<string, PlatformDto> }>();
 const emit = defineEmits<{ attach: [rom: RomSummary, mergeDuplicates: boolean] }>();
 
-interface RomGroup {
-  key: string;
-  rom: RomSummary;
-  roms: RomSummary[];
-  fileNames: string[];
-  links: CloudLink[];
-}
+const source: UnattachedSource = {
+  groups: (params) => get<Paginated<UnattachedGroupData>>("/roms/unattached-groups", params),
+  links: (params) => getAll<CloudLink>("/cloud-links", params),
+};
 
-const roms = ref<RomSummary[]>([]);
+const section = ref<HTMLElement | null>(null);
+const groups = ref<RomGroup[]>([]);
 const linksByRom = ref(new Map<string, CloudLink[]>());
+const total = ref(0);
+const page = ref(1);
+const pageSize = ref(DEFAULT_UNATTACHED_PAGE_SIZE);
+const keyword = ref("");
+/** 已提交的搜索词。 */
+const query = ref("");
+/** 当前列表对应的搜索词。 */
+const shownQuery = ref("");
+const loading = ref(true);
+const loaded = ref(false);
 const error = ref("");
 const target = ref<RomGroup | null>(null);
 const deleting = ref(false);
 const deleteError = ref("");
+let sequence = 0;
+let debounce: ReturnType<typeof setTimeout> | undefined;
 
-function collectLinks(romIds: string[]): CloudLink[] {
-  const links: CloudLink[] = [];
-  const seen = new Set<string>();
-  for (const romId of romIds) {
-    for (const link of linksByRom.value.get(romId) ?? []) {
-      const key = `${link.provider}\n${link.url}`;
-      if (seen.has(link.id) || seen.has(key)) continue;
-      seen.add(link.id);
-      seen.add(key);
-      links.push(link);
-    }
-  }
-  return links;
-}
-
-const groups = computed<RomGroup[]>(() => {
-  const result = new Map<string, RomGroup>();
-  for (const rom of roms.value) {
-    const key = rom.sha1 ? `${rom.platformId ?? ""}:${rom.sha1.toLowerCase()}` : `id:${rom.id}`;
-    const group = result.get(key);
-    if (!group) {
-      result.set(key, {
-        key,
-        rom,
-        roms: [rom],
-        fileNames: [...new Set([rom.fileName, ...(rom.fileNames ?? [])])],
-        links: collectLinks([rom.id]),
-      });
-      continue;
-    }
-    group.roms.push(rom);
-    for (const name of [rom.fileName, ...(rom.fileNames ?? [])]) {
-      if (!group.fileNames.includes(name)) group.fileNames.push(name);
-    }
-    group.links = collectLinks(group.roms.map((item) => item.id));
-  }
-  return [...result.values()];
-});
+const visible = computed(
+  () => total.value > 0 || Boolean(query.value || shownQuery.value || error.value) || !loaded.value,
+);
 
 async function load(): Promise<void> {
+  const current = ++sequence;
+  const q = query.value;
+  loading.value = true;
   error.value = "";
   try {
-    const list = await getAll<RomSummary>("/roms", { unattached: true });
-    const entries = await Promise.all(
-      list.map(async (rom) => [rom.id, await getAll<CloudLink>(`/roms/${enc(rom.id)}/cloud-links`)] as const),
-    );
-    roms.value = list;
-    linksByRom.value = new Map(entries);
+    const result = await fetchUnattachedPage(source, { q, page: page.value, pageSize: pageSize.value });
+    if (current !== sequence) return;
+    groups.value = result.groups;
+    linksByRom.value = result.linksByRom;
+    total.value = result.total;
+    page.value = result.page;
+    shownQuery.value = q;
+    loaded.value = true;
   } catch (caught) {
+    if (current !== sequence) return;
     error.value = errorMessage(caught);
+    groups.value = [];
+    linksByRom.value = new Map();
+    total.value = 0;
+  } finally {
+    if (current === sequence) loading.value = false;
   }
+}
+
+function submitSearch(): void {
+  if (debounce) clearTimeout(debounce);
+  debounce = undefined;
+  const next = keyword.value.trim();
+  if (next === query.value && !error.value) return;
+  query.value = next;
+  page.value = 1;
+  void load();
+}
+
+function onSearch(): void {
+  if (debounce) clearTimeout(debounce);
+  debounce = setTimeout(submitSearch, 300);
+}
+
+function clearSearch(): void {
+  keyword.value = "";
+  submitSearch();
+}
+
+async function changePage(next: number): Promise<void> {
+  page.value = next;
+  await load();
+  if (section.value && section.value.getBoundingClientRect().top < 0) {
+    section.value.scrollIntoView({ block: "start" });
+  }
+}
+
+function changeSize(next: number): void {
+  pageSize.value = next;
+  void changePage(1);
 }
 
 function storedRom(group: RomGroup): RomSummary | undefined {
@@ -180,69 +208,111 @@ async function remove(): Promise<void> {
 }
 
 onMounted(load);
+onBeforeUnmount(() => {
+  if (debounce) clearTimeout(debounce);
+  sequence++;
+});
 defineExpose({ load });
 </script>
 
 <template>
-  <div v-if="error" class="alert error">
-    无法加载未关联的 ROM：{{ error }}
-    <button type="button" @click="load">重试</button>
-  </div>
-  <section v-if="groups.length" class="panel unattached-roms">
+  <section
+    v-if="visible"
+    ref="section"
+    class="panel unattached-roms"
+    aria-label="未关联的 ROM"
+    :aria-busy="loading"
+  >
     <div class="section-head">
       <div class="row">
         <h2>未关联的 ROM</h2>
-        <span class="badge warning">{{ groups.length }} 个</span>
+        <span v-if="loaded && !error" class="badge warning">
+          {{ shownQuery ? `找到 ${total} 个` : `${total} 个` }}
+        </span>
+        <span v-if="loading && groups.length" class="muted small-text" role="status">正在加载…</span>
       </div>
+      <form v-if="loaded" class="search-form unattached-search" @submit.prevent="submitSearch">
+        <input
+          v-model="keyword"
+          type="search"
+          maxlength="500"
+          placeholder="搜索 ROM 文件名"
+          aria-label="搜索 ROM 文件名"
+          @input="onSearch"
+        />
+      </form>
     </div>
     <p class="muted">这些 ROM 还没有关联到任何发行。没有仓库内文件的外部 ROM 也会列在这里。</p>
-    <div v-for="group in groups" :key="group.key" class="rom">
-      <div class="rom-names-row">
-        <span v-if="group.rom.platformId" class="badge">
-          {{ platforms.get(group.rom.platformId)?.name }}
-        </span>
-        <span v-if="group.rom.hasFile === false" class="badge warning">无本地文件</span>
-        <RomFileNames
-          :rom-id="group.rom.id"
-          :file-names="group.fileNames"
-          :can-add="group.rom.hasFile !== false"
-          :remove-name="(name) => removeGroupFileName(group, name)"
-          :remove-description="(name) => removeGroupFileNameDescription(group, name)"
+    <div v-if="error" class="alert error">
+      无法加载未关联的 ROM：{{ error }}
+      <button type="button" @click="load">重试</button>
+    </div>
+    <div v-else-if="loading && !groups.length" class="empty small-empty" role="status">
+      正在加载未关联的 ROM…
+    </div>
+    <div v-else-if="!groups.length" class="empty small-empty">
+      <p class="break">没有找到文件名包含「{{ shownQuery }}」的 ROM。</p>
+      <button type="button" @click="clearSearch">清除搜索</button>
+    </div>
+    <div :class="{ refreshing: loading }">
+      <div v-for="group in groups" :key="group.key" class="rom">
+        <div class="rom-names-row">
+          <span v-if="group.rom.platformId" class="badge">
+            {{ platforms.get(group.rom.platformId)?.name }}
+          </span>
+          <span v-if="group.rom.hasFile === false" class="badge warning">无本地文件</span>
+          <RomFileNames
+            :rom-id="group.rom.id"
+            :file-names="group.fileNames"
+            :can-add="group.rom.hasFile !== false"
+            :remove-name="(name) => removeGroupFileName(group, name)"
+            :remove-description="(name) => removeGroupFileNameDescription(group, name)"
+            @changed="load"
+          />
+        </div>
+        <div class="rom-meta">
+          <p class="muted small-text">
+            {{ formatRomSize(group.rom) }}
+            <template v-if="group.rom.md5">
+              · <span class="break">MD5 {{ group.rom.md5 }}</span>
+            </template>
+          </p>
+          <div class="row">
+            <button
+              type="button"
+              class="small"
+              @click="emit('attach', group.rom, group.roms.length > 1)"
+            >
+              关联到发行
+            </button>
+            <button
+              type="button"
+              class="small danger-button"
+              :aria-label="`全部删除 ${group.rom.fileName}`"
+              @click="confirm(group)"
+            >
+              全部删除
+            </button>
+          </div>
+        </div>
+        <CloudLinks
+          v-if="group.links.length"
+          :links="group.links"
+          :remove-link="(link) => removeGroupLink(group, link)"
           @changed="load"
         />
       </div>
-      <div class="rom-meta">
-        <p class="muted small-text">
-          {{ formatRomSize(group.rom) }}
-          <template v-if="group.rom.md5">
-            · <span class="break">MD5 {{ group.rom.md5 }}</span>
-          </template>
-        </p>
-        <div class="row">
-          <button
-            type="button"
-            class="small"
-            @click="emit('attach', group.rom, group.roms.length > 1)"
-          >
-            关联到发行
-          </button>
-          <button
-            type="button"
-            class="small danger-button"
-            :aria-label="`全部删除 ${group.rom.fileName}`"
-            @click="confirm(group)"
-          >
-            全部删除
-          </button>
-        </div>
-      </div>
-      <CloudLinks
-        v-if="group.links.length"
-        :links="group.links"
-        :remove-link="(link) => removeGroupLink(group, link)"
-        @changed="load"
-      />
     </div>
+    <Pagination
+      v-if="total > 0"
+      :page="page"
+      :page-size="pageSize"
+      :total="total"
+      :sizes="UNATTACHED_PAGE_SIZES"
+      :disabled="loading"
+      @change="changePage"
+      @size="changeSize"
+    />
   </section>
 
   <Modal v-if="target" title="全部删除" @close="close">

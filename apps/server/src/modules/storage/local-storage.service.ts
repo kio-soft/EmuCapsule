@@ -25,6 +25,8 @@ import {
 } from "./storage.service";
 
 const SCANNED_EXTRACT_LIMIT = Number.MAX_SAFE_INTEGER;
+/** 清理路径索引时同时检查的文件数。 */
+const PRUNE_CONCURRENCY = 8;
 
 const CRC_TABLE = (() => {
   const table = new Uint32Array(256);
@@ -645,6 +647,17 @@ export class LocalStorageService extends StorageService {
     });
   }
 
+  findRomMd5sByFileName(keyword: string): Promise<string[]> {
+    return this.exclusive(async () => {
+      const needle = keyword.toLowerCase();
+      if (!needle) return [];
+      const catalog = await this.loadCatalog();
+      return Object.keys(catalog).filter((md5) =>
+        catalog[md5]!.fileNames.some((name) => name.toLowerCase().includes(needle)),
+      );
+    });
+  }
+
   hasRomCatalog(md5: string): Promise<boolean> {
     return this.exclusive(async () => {
       if (!this.isMd5(md5)) return false;
@@ -741,14 +754,17 @@ export class LocalStorageService extends StorageService {
     });
   }
 
-  recordRomPaths(entries: Array<{ md5: string; paths: RomPathRecord[] }>): Promise<void> {
+  recordRomPaths(
+    entries: Array<{ md5: string; paths: RomPathRecord[] }>,
+    options: { prune?: boolean } = {},
+  ): Promise<void> {
     return this.exclusive(async () => {
       const index = await this.loadPathIndex();
       for (const entry of entries) {
         if (!this.isMd5(entry.md5)) continue;
         index[entry.md5] = this.mergePathRecords(index[entry.md5] ?? [], entry.paths);
       }
-      await this.prunePathIndex(index);
+      if (options.prune !== false) await this.prunePathIndex(index);
       await this.savePathIndex(index);
     });
   }
@@ -760,19 +776,14 @@ export class LocalStorageService extends StorageService {
     });
   }
 
-  hasExistingRomPath(md5: string): Promise<boolean> {
-    return this.exclusive(async () => Boolean(await this.firstExistingRomPathNow(md5)));
+  async hasExistingRomPath(md5: string): Promise<boolean> {
+    return Boolean(await this.firstExistingRomPath(md5));
   }
 
-  firstExistingRomPath(md5: string): Promise<RomPathRecord | null> {
-    return this.exclusive(() => this.firstExistingRomPathNow(md5));
-  }
-
-  private async firstExistingRomPathNow(md5: string): Promise<RomPathRecord | null> {
-    if (!this.isMd5(md5)) return null;
-    const index = await this.loadPathIndex();
-    for (const record of index[md5] ?? []) {
-      if (await this.scannedFileExists(record.path)) return { ...record };
+  /** 扫描路径可能在网络盘上，检查文件时不占用队列，多个检查可以同时进行。 */
+  async firstExistingRomPath(md5: string): Promise<RomPathRecord | null> {
+    for (const record of await this.readRomPaths(md5)) {
+      if (await this.scannedFileExists(record.path)) return record;
     }
     return null;
   }
@@ -930,13 +941,19 @@ export class LocalStorageService extends StorageService {
   }
 
   private async prunePathIndex(index: RomPathIndex): Promise<boolean> {
+    const pending = [...new Set(Object.values(index).flatMap((records) => records.map((r) => r.path)))];
+    const present = new Set<string>();
+    const check = async (): Promise<void> => {
+      for (let filePath = pending.pop(); filePath !== undefined; filePath = pending.pop()) {
+        if (await this.scannedFileExists(filePath)) present.add(filePath);
+      }
+    };
+    await Promise.all(Array.from({ length: PRUNE_CONCURRENCY }, check));
+
     let changed = false;
     for (const md5 of Object.keys(index)) {
       const current = index[md5] ?? [];
-      const kept: RomPathRecord[] = [];
-      for (const record of current) {
-        if (await this.scannedFileExists(record.path)) kept.push(record);
-      }
+      const kept = current.filter((record) => present.has(record.path));
       if (kept.length !== current.length) changed = true;
       if (kept.length === 0) delete index[md5];
       else index[md5] = kept;

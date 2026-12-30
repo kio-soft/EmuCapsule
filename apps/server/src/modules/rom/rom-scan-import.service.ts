@@ -3,6 +3,13 @@ import type { Dirent } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { Injectable } from "@nestjs/common";
+import {
+  isArchiveExtension,
+  matchesRomExtension,
+  type RomScanImportResult,
+  type RomScanPhase,
+  type RomScanProgress,
+} from "@emucapsule/shared";
 import { ApiError, notFound } from "../../common/errors";
 import { PrismaService } from "../../prisma/prisma.service";
 import {
@@ -16,25 +23,47 @@ import { StorageService, type RomPathRecord } from "../storage/storage.service";
 
 const SKIP_NAMES = new Set(["__MACOSX", ".DS_Store", "Thumbs.db"]);
 const SCAN_EXTRACT_LIMIT = Number.MAX_SAFE_INTEGER;
-
-export interface RomScanIssue {
-  path: string;
-  reason: string;
-}
-
-export interface RomScanImportResult {
-  scanned: number;
-  created: number;
-  fileNamesAdded: number;
-  skipped: RomScanIssue[];
-  failed: RomScanIssue[];
-}
+const PATH_FLUSH_INTERVAL_MS = 2000;
 
 interface ScanPayload {
   sourcePath: string;
   fileName: string;
   checksums: FileChecksums;
   record: RomPathRecord;
+}
+
+export interface RomScanPlan {
+  platformId: string;
+  platformName: string;
+  extensions: string[];
+  scanDirs: string[];
+}
+
+/** 一次扫描的实时状态。执行过程直接修改其中的字段。 */
+export interface RomScanState {
+  phase: RomScanPhase;
+  progress: RomScanProgress;
+  result: RomScanImportResult;
+  createdRomIds: string[];
+  signal?: AbortSignal;
+}
+
+export function createRomScanState(signal?: AbortSignal): RomScanState {
+  return {
+    phase: "discovering",
+    progress: { done: 0, total: 0, currentPath: null, currentBytes: 0, currentTotalBytes: 0 },
+    result: { scanned: 0, created: 0, fileNamesAdded: 0, filtered: 0, skipped: [], failed: [] },
+    createdRomIds: [],
+    signal,
+  };
+}
+
+interface ScanContext {
+  plan: RomScanPlan;
+  state: RomScanState;
+  pendingPaths: Map<string, RomPathRecord[]>;
+  seenMd5: Set<string>;
+  lastFlush: number;
 }
 
 @Injectable()
@@ -45,129 +74,172 @@ export class RomScanImportService {
     private readonly settings: SettingsService,
   ) {}
 
-  async run(platformId: string): Promise<RomScanImportResult> {
-    if (!(await this.prisma.platform.findUnique({ where: { id: platformId } }))) {
-      throw notFound("PLATFORM", platformId);
-    }
+  /** `extensions` 须是规范化后的扩展名，例如 `.nes`。 */
+  async run(platformId: string, extensions: readonly string[]): Promise<RomScanImportResult> {
+    const state = createRomScanState();
+    await this.execute(await this.prepare(platformId, extensions), state);
+    return state.result;
+  }
+
+  async prepare(platformId: string, extensions: readonly string[]): Promise<RomScanPlan> {
+    const platform = await this.prisma.platform.findUnique({ where: { id: platformId } });
+    if (!platform) throw notFound("PLATFORM", platformId);
     const scanDirs = this.settings.scanDirs();
     if (scanDirs.length === 0) {
       throw new ApiError(422, "ROM_SCAN_DIRS_EMPTY", "尚未配置扫描目录");
     }
+    return { platformId, platformName: platform.name, extensions: [...extensions], scanDirs };
+  }
 
-    const result: RomScanImportResult = {
-      scanned: 0,
-      created: 0,
-      fileNamesAdded: 0,
-      skipped: [],
-      failed: [],
+  /** 执行扫描。`state.signal` 中止后尽快停下并保存已导入的部分。 */
+  async execute(plan: RomScanPlan, state: RomScanState): Promise<void> {
+    const context: ScanContext = {
+      plan,
+      state,
+      pendingPaths: new Map(),
+      seenMd5: new Set(),
+      lastFlush: 0,
     };
-    const pathsByMd5 = new Map<string, RomPathRecord[]>();
-    const seenMd5 = new Set<string>();
-    const files = await this.collectFiles(scanDirs, result);
+    const files = await this.collectFiles(context);
+    if (state.signal?.aborted) return;
+
+    state.phase = "importing";
+    state.progress.total = files.length;
     const tempRoot = path.join(this.storage.libraryDirectory(), ".tmp");
     await fs.mkdir(tempRoot, { recursive: true });
     const workDir = await fs.mkdtemp(path.join(tempRoot, "import-scan-"));
 
     try {
-      for (const filePath of files) {
-        result.scanned += 1;
-        const fileName = path.basename(filePath);
-        let kind;
-        try {
-          kind = await archiveKind(filePath, fileName);
-        } catch (error) {
-          result.failed.push({ path: filePath, reason: failureReason(error, "无法读取文件") });
-          continue;
-        }
-        if (kind === "rar" || kind === "7z") {
-          result.failed.push({
-            path: filePath,
-            reason: "目前只支持 zip 压缩包，不能导入 rar 或 7z",
-          });
-          continue;
-        }
-        if (kind === "zip") {
-          const payloads = await this.extractZipPayloads(filePath, fileName, workDir, result);
-          for (const payload of payloads) {
-            await this.importPayload(platformId, payload, pathsByMd5, seenMd5, result);
+      try {
+        for (const filePath of files) {
+          if (state.signal?.aborted) break;
+          setCurrent(state, filePath);
+          await this.scanFile(context, filePath, workDir);
+          if (state.signal?.aborted) break;
+          state.progress.done += 1;
+          state.result.scanned += 1;
+          if (Date.now() - context.lastFlush >= PATH_FLUSH_INTERVAL_MS) {
+            await this.flushPaths(context, false);
           }
-          continue;
         }
-        const payload = await this.hashRegularFile(filePath, fileName, result);
-        if (payload) {
-          await this.importPayload(platformId, payload, pathsByMd5, seenMd5, result);
-        }
+      } catch (error) {
+        await this.flushPaths(context, false).catch(() => undefined);
+        throw error;
       }
 
-      if (pathsByMd5.size > 0) {
-        await this.storage.recordRomPaths(
-          [...pathsByMd5.entries()].map(([md5, paths]) => ({ md5, paths })),
-        );
-      }
-      await this.storage.pruneRomPaths();
-      return result;
+      state.phase = "finalizing";
+      setCurrent(state, null);
+      if (context.pendingPaths.size > 0) await this.flushPaths(context, true);
+      else await this.storage.pruneRomPaths();
     } finally {
       await fs.rm(workDir, { recursive: true, force: true });
     }
   }
 
-  private async collectFiles(
-    scanDirs: string[],
-    result: RomScanImportResult,
-  ): Promise<string[]> {
+  private async flushPaths(context: ScanContext, prune: boolean): Promise<void> {
+    if (context.pendingPaths.size === 0) return;
+    await this.storage.recordRomPaths(
+      [...context.pendingPaths.entries()].map(([md5, paths]) => ({ md5, paths })),
+      { prune },
+    );
+    context.pendingPaths.clear();
+    context.lastFlush = Date.now();
+  }
+
+  private async scanFile(context: ScanContext, filePath: string, workDir: string): Promise<void> {
+    const { state } = context;
+    const { result, signal } = state;
+    const fileName = path.basename(filePath);
+    let kind;
+    try {
+      kind = await archiveKind(filePath, fileName);
+    } catch (error) {
+      result.failed.push({ path: filePath, reason: failureReason(error, "无法读取文件") });
+      return;
+    }
+    if (kind === "rar" || kind === "7z") {
+      result.failed.push({
+        path: filePath,
+        reason: "目前只支持 zip 压缩包，不能导入 rar 或 7z",
+      });
+      return;
+    }
+    if (kind === "zip") {
+      const payloads = await this.extractZipPayloads(context, filePath, fileName, workDir);
+      for (const payload of payloads) {
+        if (signal?.aborted) return;
+        await this.importPayload(context, payload);
+      }
+      return;
+    }
+    const payload = await this.hashRegularFile(state, filePath, fileName);
+    if (payload && !signal?.aborted) await this.importPayload(context, payload);
+  }
+
+  private async collectFiles(context: ScanContext): Promise<string[]> {
     const files: string[] = [];
     const seen = new Set<string>();
-    for (const scanDir of scanDirs) {
-      try {
-        await this.walk(scanDir, files, seen, result);
-      } catch (error) {
-        result.failed.push({
-          path: scanDir,
-          reason: failureReason(error, "无法读取扫描目录"),
-        });
-      }
+    for (const scanDir of context.plan.scanDirs) {
+      await this.walk(context, scanDir, files, seen);
     }
     return files;
   }
 
   private async walk(
+    context: ScanContext,
     directory: string,
     files: string[],
     seen: Set<string>,
-    result: RomScanImportResult,
   ): Promise<void> {
-    const entries: Dirent[] = await fs.readdir(directory, { withFileTypes: true });
+    const { state, plan } = context;
+    if (state.signal?.aborted) return;
+    setCurrent(state, directory);
+    let entries: Dirent[];
+    try {
+      entries = await fs.readdir(directory, { withFileTypes: true });
+    } catch (error) {
+      state.result.failed.push({
+        path: directory,
+        reason: failureReason(error, "无法读取扫描目录"),
+      });
+      return;
+    }
     for (const entry of entries) {
+      if (state.signal?.aborted) return;
       if (SKIP_NAMES.has(entry.name)) continue;
       const fullPath = path.join(directory, entry.name);
       if (entry.isDirectory()) {
-        try {
-          await this.walk(fullPath, files, seen, result);
-        } catch (error) {
-          result.failed.push({
-            path: fullPath,
-            reason: failureReason(error, "无法读取扫描目录"),
-          });
-        }
+        await this.walk(context, fullPath, files, seen);
+        setCurrent(state, directory);
         continue;
       }
       if (!entry.isFile()) continue;
       const resolved = path.resolve(fullPath);
       if (seen.has(resolved)) continue;
       seen.add(resolved);
+      if (
+        !isArchiveExtension(entry.name.toLowerCase()) &&
+        !matchesRomExtension(entry.name, plan.extensions)
+      ) {
+        state.result.scanned += 1;
+        state.result.filtered += 1;
+        continue;
+      }
       files.push(resolved);
+      state.progress.total = files.length;
     }
   }
 
   private async hashRegularFile(
+    state: RomScanState,
     filePath: string,
     fileName: string,
-    result: RomScanImportResult,
   ): Promise<ScanPayload | null> {
-    const recordedName = recordedFileName(fileName, filePath, result);
+    const recordedName = recordedFileName(fileName, filePath, state.result);
     if (!recordedName) return null;
     try {
-      const checksums = await checksumFile(filePath, recordedName);
+      state.progress.currentTotalBytes = (await fs.stat(filePath)).size;
+      const checksums = await hashWithProgress(state, filePath, recordedName);
       return {
         sourcePath: filePath,
         fileName: recordedName,
@@ -175,17 +247,24 @@ export class RomScanImportService {
         record: { path: filePath, fileName: recordedName },
       };
     } catch (error) {
-      result.failed.push({ path: filePath, reason: failureReason(error, "无法计算文件校验和") });
+      if (!state.signal?.aborted) {
+        state.result.failed.push({
+          path: filePath,
+          reason: failureReason(error, "无法计算文件校验和"),
+        });
+      }
       return null;
     }
   }
 
   private async extractZipPayloads(
+    context: ScanContext,
     zipPath: string,
     zipName: string,
     workDir: string,
-    result: RomScanImportResult,
   ): Promise<ScanPayload[]> {
+    const { state, plan } = context;
+    const { result, signal } = state;
     const extractDir = path.join(workDir, randomUUID());
     try {
       const payload = await collectPayloadFiles(
@@ -193,45 +272,62 @@ export class RomScanImportService {
         zipName,
         extractDir,
         SCAN_EXTRACT_LIMIT,
+        signal,
       );
-      const files: ScanPayload[] = [];
+      const wanted: Array<{ path: string; fileName: string }> = [];
       for (const file of payload.files) {
+        if (!matchesRomExtension(file.fileName, plan.extensions)) {
+          result.filtered += 1;
+          continue;
+        }
         const recordedName = recordedFileName(file.fileName, zipPath, result);
-        if (!recordedName) continue;
+        if (recordedName) wanted.push({ path: file.path, fileName: recordedName });
+      }
+      let totalBytes = 0;
+      for (const file of wanted) {
+        totalBytes += await fs.stat(file.path).then(
+          (stat) => stat.size,
+          () => 0,
+        );
+      }
+      state.progress.currentTotalBytes = totalBytes;
+
+      const files: ScanPayload[] = [];
+      for (const file of wanted) {
+        if (signal?.aborted) return [];
         try {
-          const checksums = await checksumFile(file.path, recordedName);
+          const checksums = await hashWithProgress(state, file.path, file.fileName);
           files.push({
             sourcePath: zipPath,
-            fileName: recordedName,
+            fileName: file.fileName,
             checksums,
-            record: { path: zipPath, fileName: recordedName, archive: "zip" },
+            record: { path: zipPath, fileName: file.fileName, archive: "zip" },
           });
         } catch (error) {
+          if (signal?.aborted) return [];
           result.failed.push({
             path: zipPath,
-            reason: `${recordedName}：${failureReason(error, "无法计算压缩包内文件的校验和")}`,
+            reason: `${file.fileName}：${failureReason(error, "无法计算压缩包内文件的校验和")}`,
           });
         }
       }
       return files;
     } catch (error) {
-      result.failed.push({
-        path: zipPath,
-        reason: failureReason(error, "无法解压压缩包"),
-      });
+      if (!signal?.aborted) {
+        result.failed.push({
+          path: zipPath,
+          reason: failureReason(error, "无法解压压缩包"),
+        });
+      }
       return [];
     } finally {
       await fs.rm(extractDir, { recursive: true, force: true });
     }
   }
 
-  private async importPayload(
-    platformId: string,
-    payload: ScanPayload,
-    pathsByMd5: Map<string, RomPathRecord[]>,
-    seenMd5: Set<string>,
-    result: RomScanImportResult,
-  ): Promise<void> {
+  private async importPayload(context: ScanContext, payload: ScanPayload): Promise<void> {
+    const { pendingPaths, seenMd5, state, plan } = context;
+    const { result } = state;
     const { checksums, fileName, record, sourcePath } = payload;
     const conflict = await this.checksumConflict(checksums);
     if (conflict) {
@@ -264,11 +360,11 @@ export class RomScanImportService {
     }
     seenMd5.add(checksums.md5);
 
-    const current = pathsByMd5.get(checksums.md5) ?? [];
+    const current = pendingPaths.get(checksums.md5) ?? [];
     current.push(record);
-    pathsByMd5.set(checksums.md5, current);
+    pendingPaths.set(checksums.md5, current);
 
-    const created = await this.ensureRom(platformId, payload);
+    const created = await this.ensureRom(plan.platformId, payload);
     if (created === "conflict") {
       result.skipped.push({
         path: sourcePath,
@@ -276,7 +372,10 @@ export class RomScanImportService {
       });
       return;
     }
-    if (created) result.created += 1;
+    if (created) {
+      result.created += 1;
+      state.createdRomIds.push(created.id);
+    }
   }
 
   private async checksumConflict(checksums: FileChecksums): Promise<string | null> {
@@ -299,7 +398,7 @@ export class RomScanImportService {
   private async ensureRom(
     platformId: string,
     payload: ScanPayload,
-  ): Promise<boolean | "conflict"> {
+  ): Promise<{ id: string } | null | "conflict"> {
     const { checksums, fileName } = payload;
     return this.prisma.write(async (tx) => {
       const existing = await tx.rom.findMany({
@@ -315,8 +414,8 @@ export class RomScanImportService {
       ) {
         return "conflict";
       }
-      if (existing.length > 0) return false;
-      await tx.rom.create({
+      if (existing.length > 0) return null;
+      const rom = await tx.rom.create({
         data: {
           platformId,
           fileName,
@@ -326,9 +425,28 @@ export class RomScanImportService {
           sha1: checksums.sha1,
         },
       });
-      return true;
+      return { id: rom.id };
     });
   }
+}
+
+function setCurrent(state: RomScanState, currentPath: string | null): void {
+  state.progress.currentPath = currentPath;
+  state.progress.currentBytes = 0;
+  state.progress.currentTotalBytes = 0;
+}
+
+function hashWithProgress(
+  state: RomScanState,
+  filePath: string,
+  fileName: string,
+): Promise<FileChecksums> {
+  return checksumFile(filePath, fileName, {
+    signal: state.signal,
+    onBytes: (bytes) => {
+      state.progress.currentBytes += bytes;
+    },
+  });
 }
 
 async function archiveKind(filePath: string, fileName: string) {

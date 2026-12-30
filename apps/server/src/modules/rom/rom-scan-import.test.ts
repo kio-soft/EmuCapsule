@@ -6,7 +6,7 @@ import * as path from "node:path";
 import { crc32 } from "node:zlib";
 import { describe, it } from "node:test";
 import type { PrismaService } from "../../prisma/prisma.service";
-import type { SettingsService } from "../settings/settings.module";
+import { SettingsService } from "../settings/settings.module";
 import {
   LocalStorageService,
   ROM_CATALOG,
@@ -16,7 +16,9 @@ import { StorageCleanupService } from "../storage/storage-cleanup.service";
 import type { RomPathRecord } from "../storage/storage.service";
 import { openRomFile, romHasFile } from "./rom-file";
 import { RomController } from "./rom.module";
+import { checksumFile, collectPayloadFiles } from "../cloud-link/archive";
 import { RomScanImportService } from "./rom-scan-import.service";
+import { RomScanJobService } from "./rom-scan-job.service";
 
 const PLATFORM_ID = "plat_fc";
 
@@ -46,53 +48,65 @@ interface FindManyArgs {
 }
 
 function storedZip(fileName: string, content: Buffer): Buffer {
-  const name = Buffer.from(fileName, "utf8");
-  const crc = crc32(content);
-  const local = Buffer.alloc(30);
-  local.writeUInt32LE(0x04034b50, 0);
-  local.writeUInt16LE(20, 4);
-  local.writeUInt16LE(0, 6);
-  local.writeUInt16LE(0, 8);
-  local.writeUInt16LE(0, 10);
-  local.writeUInt16LE(0, 12);
-  local.writeUInt32LE(crc, 14);
-  local.writeUInt32LE(content.length, 18);
-  local.writeUInt32LE(content.length, 22);
-  local.writeUInt16LE(name.length, 26);
-  local.writeUInt16LE(0, 28);
+  return storedZipEntries([[fileName, content]]);
+}
 
-  const central = Buffer.alloc(46);
-  central.writeUInt32LE(0x02014b50, 0);
-  central.writeUInt16LE(20, 4);
-  central.writeUInt16LE(20, 6);
-  central.writeUInt16LE(0, 8);
-  central.writeUInt16LE(0, 10);
-  central.writeUInt16LE(0, 12);
-  central.writeUInt16LE(0, 14);
-  central.writeUInt32LE(crc, 16);
-  central.writeUInt32LE(content.length, 20);
-  central.writeUInt32LE(content.length, 24);
-  central.writeUInt16LE(name.length, 28);
-  central.writeUInt16LE(0, 30);
-  central.writeUInt16LE(0, 32);
-  central.writeUInt16LE(0, 34);
-  central.writeUInt16LE(0, 36);
-  central.writeUInt32LE(0, 38);
-  central.writeUInt32LE(0, 42);
+function storedZipEntries(entries: Array<[string, Buffer]>): Buffer {
+  const locals: Buffer[] = [];
+  const centrals: Buffer[] = [];
+  let offset = 0;
+  for (const [fileName, content] of entries) {
+    const name = Buffer.from(fileName, "utf8");
+    const crc = crc32(content);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0, 6);
+    local.writeUInt16LE(0, 8);
+    local.writeUInt16LE(0, 10);
+    local.writeUInt16LE(0, 12);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(content.length, 18);
+    local.writeUInt32LE(content.length, 22);
+    local.writeUInt16LE(name.length, 26);
+    local.writeUInt16LE(0, 28);
 
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0, 8);
+    central.writeUInt16LE(0, 10);
+    central.writeUInt16LE(0, 12);
+    central.writeUInt16LE(0, 14);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(content.length, 20);
+    central.writeUInt32LE(content.length, 24);
+    central.writeUInt16LE(name.length, 28);
+    central.writeUInt16LE(0, 30);
+    central.writeUInt16LE(0, 32);
+    central.writeUInt16LE(0, 34);
+    central.writeUInt16LE(0, 36);
+    central.writeUInt32LE(0, 38);
+    central.writeUInt32LE(offset, 42);
+    const localEntry = Buffer.concat([local, name, content]);
+    locals.push(localEntry);
+    centrals.push(central, name);
+    offset += localEntry.length;
+  }
+
+  const directory = Buffer.concat(centrals);
   const end = Buffer.alloc(22);
-  const centralSize = central.length + name.length;
-  const centralOffset = local.length + name.length + content.length;
   end.writeUInt32LE(0x06054b50, 0);
   end.writeUInt16LE(0, 4);
   end.writeUInt16LE(0, 6);
-  end.writeUInt16LE(1, 8);
-  end.writeUInt16LE(1, 10);
-  end.writeUInt32LE(centralSize, 12);
-  end.writeUInt32LE(centralOffset, 16);
+  end.writeUInt16LE(entries.length, 8);
+  end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(directory.length, 12);
+  end.writeUInt32LE(offset, 16);
   end.writeUInt16LE(0, 20);
 
-  return Buffer.concat([local, name, content, central, name, end]);
+  return Buffer.concat([...locals, directory, end]);
 }
 
 class MemoryPrisma {
@@ -189,6 +203,10 @@ function matchesRom(row: RomRow, where: Record<string, unknown> | undefined): bo
     return false;
   }
   if (typeof where.id === "string" && row.id !== where.id) return false;
+  if (where.id && typeof where.id === "object") {
+    const ids = (where.id as { in?: string[] }).in;
+    if (Array.isArray(ids) && !ids.includes(row.id)) return false;
+  }
   if (typeof where.platformId === "string" && row.platformId !== where.platformId) return false;
   if (typeof where.md5 === "string" && row.md5 !== where.md5) return false;
   if (where.md5 && typeof where.md5 === "object" && "not" in where.md5 && (where.md5 as { not: unknown }).not === null && row.md5 === null) {
@@ -232,8 +250,28 @@ interface Harness {
   scan: string;
   storage: LocalStorageService;
   prisma: MemoryPrisma;
+  settings: SettingsService;
   scanImport: RomScanImportService;
+  scanJobs: RomScanJobService;
   controller: RomController;
+}
+
+/** 拦住数据库写入，让扫描停在导入阶段。 */
+function holdWrites(prisma: MemoryPrisma): { reached: Promise<void>; release: () => void } {
+  let release!: () => void;
+  let arrive!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const reached = new Promise<void>((resolve) => (arrive = resolve));
+  prisma.write = async (fn) => {
+    arrive();
+    await gate;
+    return fn(prisma);
+  };
+  return { reached, release };
+}
+
+function hasCode(code: string): (error: unknown) => boolean {
+  return (error) => (error as { code?: string }).code === code;
 }
 
 async function withHarness(run: (harness: Harness) => Promise<void>): Promise<void> {
@@ -243,12 +281,10 @@ async function withHarness(run: (harness: Harness) => Promise<void>): Promise<vo
     const storage = new LocalStorageService(library);
     const prisma = new MemoryPrisma();
     prisma.platforms.set(PLATFORM_ID, { id: PLATFORM_ID, name: "FC" });
-    const settings = { scanDirs: () => [scan] };
-    const scanImport = new RomScanImportService(
-      prisma as unknown as PrismaService,
-      storage,
-      settings as unknown as SettingsService,
-    );
+    const settings = new SettingsService(storage, { getOrThrow: () => library } as never);
+    settings.scanDirs = () => [scan];
+    const scanImport = new RomScanImportService(prisma as unknown as PrismaService, storage, settings);
+    const scanJobs = new RomScanJobService(scanImport, settings);
     const controller = new RomController(
       prisma as unknown as PrismaService,
       storage,
@@ -256,9 +292,13 @@ async function withHarness(run: (harness: Harness) => Promise<void>): Promise<vo
       {} as never,
       { getOrThrow: () => "api" } as never,
       { syncRom: async () => undefined, syncStorageKey: async () => undefined } as never,
-      scanImport,
+      scanJobs,
     );
-    await run({ library, scan, storage, prisma, scanImport, controller });
+    try {
+      await run({ library, scan, storage, prisma, settings, scanImport, scanJobs, controller });
+    } finally {
+      await scanJobs.onModuleDestroy();
+    }
   } finally {
     await fs.rm(library, { recursive: true, force: true });
     await fs.rm(scan, { recursive: true, force: true });
@@ -277,7 +317,7 @@ describe("rom scan import", () => {
       const zipMd5 = createHash("md5").update(await fs.readFile(zipPath)).digest("hex");
       assert.notEqual(zipMd5, inner.md5);
 
-      const result = await scanImport.run(PLATFORM_ID);
+      const result = await scanImport.run(PLATFORM_ID, [".nes"]);
       assert.equal(result.scanned, 1);
       assert.equal(result.created, 1);
       assert.deepEqual(result.skipped, []);
@@ -314,7 +354,7 @@ describe("rom scan import", () => {
       const payload = Buffer.from("123456789");
       const first = path.join(scan, "mario.nes");
       await fs.writeFile(first, payload);
-      const firstScan = await scanImport.run(PLATFORM_ID);
+      const firstScan = await scanImport.run(PLATFORM_ID, [".nes"]);
       assert.equal(firstScan.created, 1);
       assert.equal(firstScan.fileNamesAdded, 0);
       let catalog = JSON.parse(await fs.readFile(path.join(library, ROM_CATALOG), "utf8")) as Record<
@@ -331,7 +371,7 @@ describe("rom scan import", () => {
       });
 
       await fs.writeFile(path.join(scan, "mario-copy.nes"), payload);
-      const secondScan = await scanImport.run(PLATFORM_ID);
+      const secondScan = await scanImport.run(PLATFORM_ID, [".nes"]);
       assert.equal(secondScan.created, 0);
       assert.equal(secondScan.fileNamesAdded, 1);
       catalog = JSON.parse(await fs.readFile(path.join(library, ROM_CATALOG), "utf8"));
@@ -350,7 +390,7 @@ describe("rom scan import", () => {
       const nested = path.join(nestedDir, "zelda.nes");
       await fs.writeFile(loose, "123456789");
       await fs.writeFile(nested, "nested-rom");
-      const result = await scanImport.run(PLATFORM_ID);
+      const result = await scanImport.run(PLATFORM_ID, [".nes"]);
       assert.equal(result.created, 2);
       assert.equal(await fs.readFile(loose, "utf8"), "123456789");
       assert.equal(await fs.readFile(nested, "utf8"), "nested-rom");
@@ -359,12 +399,230 @@ describe("rom scan import", () => {
     });
   });
 
+  it("keeps distinct Roms separate even when their titles match", async () => {
+    await withHarness(async ({ scan, prisma, scanImport }) => {
+      const names = [
+        "Gekikame Ninja Den (Japan).nes",
+        "Teenage Mutant Ninja Turtles (Italy).nes",
+        "Teenage Mutant Ninja Turtles (USA).nes",
+      ];
+      for (const name of names) await fs.writeFile(path.join(scan, name), `bytes of ${name}`);
+
+      // MemoryPrisma has no game, release or releaseRom models, so any grouping attempt fails.
+      const result = await scanImport.run(PLATFORM_ID, [".nes"]);
+      assert.equal(result.created, 3);
+      assert.deepEqual(result.failed, []);
+      assert.deepEqual([...prisma.roms.values()].map((row) => row.fileName).sort(), names);
+    });
+  });
+
+  it("imports only files with the requested extensions, including inside zips", async () => {
+    await withHarness(async ({ library, scan, prisma, controller, scanJobs }) => {
+      const bytes = (value: string): Buffer => Buffer.from(value);
+      await fs.writeFile(path.join(scan, "Mario.NES"), "mario");
+      await fs.writeFile(path.join(scan, "Mario.sav"), "mario-save");
+      await fs.writeFile(path.join(scan, "README"), "readme");
+      await fs.writeFile(path.join(scan, "save.sav.zip"), storedZip("save.sav", bytes("save")));
+      await fs.writeFile(
+        path.join(scan, "mixed.zip"),
+        storedZipEntries([
+          ["readme.txt", bytes("text")],
+          ["Zelda.fds", bytes("zelda")],
+        ]),
+      );
+      await fs.writeFile(
+        path.join(scan, "outer.zip"),
+        storedZip(
+          "inner.zip",
+          storedZipEntries([
+            ["Metroid.nes", bytes("metroid")],
+            ["Metroid.sav", bytes("metroid-save")],
+          ]),
+        ),
+      );
+
+      const started = await controller.importScan({
+        platformId: PLATFORM_ID,
+        extensions: ["nes", ".FDS", "*.nes"],
+      });
+      assert.deepEqual(started.extensions, [".nes", ".fds"]);
+      await scanJobs.settled(started.id);
+      const job = controller.getScanJob(started.id);
+      assert.equal(job.status, "completed");
+      assert.equal(job.progress.done, 4);
+      assert.equal(job.progress.total, 4);
+      assert.deepEqual([...job.createdRomIds].sort(), [...prisma.roms.keys()].sort());
+      const result = job.result;
+      assert.ok(result);
+      assert.equal(result.scanned, 6);
+      assert.equal(result.created, 3);
+      assert.equal(result.filtered, 5);
+      assert.deepEqual(result.skipped, []);
+      assert.deepEqual(result.failed, []);
+      assert.deepEqual([...prisma.roms.values()].map((row) => row.fileName).sort(), [
+        "Mario.NES",
+        "Metroid.nes",
+        "Zelda.fds",
+      ]);
+      for (const file of [ROM_CATALOG, ROM_PATHS]) {
+        const index = JSON.parse(await fs.readFile(path.join(library, file), "utf8")) as object;
+        assert.equal(Object.keys(index).length, 3);
+      }
+    });
+  });
+
+  it("runs in the background, reports progress and allows one job at a time", async () => {
+    await withHarness(async ({ library, scan, prisma, settings, controller, scanJobs }) => {
+      const files = [path.join(scan, "a.nes"), path.join(scan, "b.nes")];
+      await fs.writeFile(files[0]!, "123456789");
+      await fs.writeFile(files[1]!, "987654321");
+      await fs.writeFile(path.join(scan, "notes.txt"), "text");
+      const gate = holdWrites(prisma);
+      const input = { platformId: PLATFORM_ID, extensions: [".nes"] };
+
+      const started = await controller.importScan(input);
+      assert.equal(started.status, "running");
+      assert.equal(started.platformName, "FC");
+      assert.equal(started.result, null);
+      await gate.reached;
+
+      const running = controller.getScanJob(started.id);
+      assert.equal(running.phase, "importing");
+      assert.equal(running.progress.done, 0);
+      assert.equal(running.progress.total, 2);
+      assert.ok(files.includes(running.progress.currentPath ?? ""));
+      assert.equal(running.progress.currentBytes, 9);
+      assert.equal(running.progress.currentTotalBytes, 9);
+      assert.equal(running.counts.filtered, 1);
+      assert.equal(controller.listScanJobs({}).data[0]?.id, started.id);
+      await assert.rejects(() => controller.importScan(input), hasCode("ROM_SCAN_JOB_ACTIVE"));
+      await assert.rejects(
+        () => settings.update({ libraryDir: `${library}-moved` }),
+        hasCode("ROM_SCAN_JOB_ACTIVE"),
+      );
+
+      gate.release();
+      const done = await scanJobs.settled(started.id);
+      assert.equal(done.status, "completed");
+      assert.equal(done.counts.created, 2);
+      assert.equal(done.progress.currentPath, null);
+      assert.ok(done.finishedAt);
+      settings.holdLibraryForScan()();
+
+      const next = await controller.importScan(input);
+      await scanJobs.settled(next.id);
+      assert.deepEqual(controller.listScanJobs({}).data.map((job) => job.id), [next.id, started.id]);
+    });
+  });
+
+  it("rejects invalid jobs before starting them", async () => {
+    await withHarness(async ({ settings, controller }) => {
+      await assert.rejects(
+        () => controller.importScan({ platformId: "missing", extensions: [".nes"] }),
+        hasCode("PLATFORM_NOT_FOUND"),
+      );
+      settings.scanDirs = () => [];
+      await assert.rejects(
+        () => controller.importScan({ platformId: PLATFORM_ID, extensions: [".nes"] }),
+        hasCode("ROM_SCAN_DIRS_EMPTY"),
+      );
+      assert.equal(controller.listScanJobs({}).meta.total, 0);
+      assert.throws(() => controller.getScanJob("missing"), hasCode("ROM_SCAN_JOB_NOT_FOUND"));
+    });
+  });
+
+  it("keeps imported Roms and their paths when a job is cancelled", async () => {
+    await withHarness(async ({ library, scan, storage, prisma, controller, scanJobs }) => {
+      await fs.writeFile(path.join(scan, "a.nes"), "123456789");
+      await fs.writeFile(path.join(scan, "b.zip"), storedZip("b.nes", Buffer.from("zelda")));
+      const gate = holdWrites(prisma);
+      const started = await controller.importScan({ platformId: PLATFORM_ID, extensions: [".nes"] });
+      await gate.reached;
+      assert.equal(controller.cancelScanJob(started.id).status, "cancelling");
+      gate.release();
+
+      const job = await scanJobs.settled(started.id);
+      assert.equal(job.status, "cancelled");
+      assert.equal(job.result?.created, 1);
+      assert.deepEqual(job.result?.failed, []);
+      assert.equal(prisma.roms.size, 1);
+      const [rom] = [...prisma.roms.values()];
+      assert.equal(await storage.hasExistingRomPath(rom?.md5 ?? ""), true);
+      assert.deepEqual(await fs.readdir(path.join(library, ".tmp")), []);
+      assert.equal(controller.cancelScanJob(started.id).status, "cancelled");
+    });
+  });
+
+  it("stops extracting and hashing when aborted", async () => {
+    await withHarness(async ({ library, scan }) => {
+      const zipPath = path.join(scan, "a.zip");
+      await fs.writeFile(zipPath, storedZip("a.nes", Buffer.alloc(256 * 1024, 1)));
+      await assert.rejects(
+        () => collectPayloadFiles(zipPath, "a.zip", library, 1e9, AbortSignal.abort()),
+        { name: "AbortError" },
+      );
+      const controller = new AbortController();
+      let read = 0;
+      await assert.rejects(
+        () =>
+          checksumFile(zipPath, "a.zip", {
+            signal: controller.signal,
+            onBytes: (bytes) => {
+              read += bytes;
+              controller.abort();
+            },
+          }),
+        { name: "AbortError" },
+      );
+      assert.ok(read > 0 && read < 256 * 1024);
+    });
+  });
+
+  it("records an interrupted job as failed and saves earlier paths", async () => {
+    await withHarness(async ({ scan, storage, prisma, controller, scanJobs }) => {
+      await fs.writeFile(path.join(scan, "a.nes"), "123456789");
+      await fs.writeFile(path.join(scan, "b.nes"), "zelda");
+      let writes = 0;
+      prisma.write = async (fn) => {
+        if (++writes > 1) throw new Error("database exploded");
+        return fn(prisma);
+      };
+      const started = await controller.importScan({ platformId: PLATFORM_ID, extensions: [".nes"] });
+      const job = await scanJobs.settled(started.id);
+      assert.equal(job.status, "failed");
+      assert.equal(job.error, "服务器内部错误");
+      assert.equal(job.result?.created, 1);
+      const [rom] = [...prisma.roms.values()];
+      assert.equal(await storage.hasExistingRomPath(rom?.md5 ?? ""), true);
+    });
+  });
+
+  it("still reports unsupported archives when filtering by extension", async () => {
+    await withHarness(async ({ scan, scanImport }) => {
+      await fs.writeFile(path.join(scan, "bundle.7z"), "not really 7z");
+      const result = await scanImport.run(PLATFORM_ID, [".nes"]);
+      assert.equal(result.filtered, 0);
+      assert.equal(result.failed.length, 1);
+    });
+  });
+
+  it("rejects missing, invalid and archive extensions", async () => {
+    await withHarness(async ({ controller }) => {
+      for (const extensions of [undefined, [], ["*"], [".zip"], ["7z"]]) {
+        assert.throws(
+          () => controller.importScan({ platformId: PLATFORM_ID, extensions }),
+          (error: unknown) => (error as { getStatus?: () => number }).getStatus?.() === 400,
+        );
+      }
+    });
+  });
+
   it("does not create a second Rom for the same platform and MD5 on rescan", async () => {
     await withHarness(async ({ scan, prisma, scanImport }) => {
       await fs.writeFile(path.join(scan, "mario.nes"), "123456789");
-      const first = await scanImport.run(PLATFORM_ID);
+      const first = await scanImport.run(PLATFORM_ID, [".nes"]);
       assert.equal(first.created, 1);
-      const second = await scanImport.run(PLATFORM_ID);
+      const second = await scanImport.run(PLATFORM_ID, [".nes"]);
       assert.equal(second.created, 0);
       assert.equal(second.scanned, 1);
       assert.equal(prisma.roms.size, 1);
@@ -379,7 +637,7 @@ describe("rom scan import", () => {
       const inner = Buffer.from("zelda-rom-bytes");
       await fs.writeFile(loose, payload);
       await fs.writeFile(archive, storedZip("Zelda.nes", inner));
-      const result = await scanImport.run(PLATFORM_ID);
+      const result = await scanImport.run(PLATFORM_ID, [".nes"]);
       assert.equal(result.created, 2);
 
       const looseRom = [...prisma.roms.values()].find((row) => row.fileName === "mario.nes");
@@ -426,7 +684,7 @@ describe("rom scan import", () => {
           },
         }, null, 2)}\n`,
       );
-      const sha1Conflict = await scanImport.run(PLATFORM_ID);
+      const sha1Conflict = await scanImport.run(PLATFORM_ID, [".nes"]);
       assert.equal(sha1Conflict.created, 0);
       assert.equal(sha1Conflict.skipped.length, 1);
       assert.match(sha1Conflict.skipped[0]?.reason ?? "", /SHA-1|大小/);
@@ -446,7 +704,7 @@ describe("rom scan import", () => {
           },
         }, null, 2)}\n`,
       );
-      const sizeConflict = await scanImport.run(PLATFORM_ID);
+      const sizeConflict = await scanImport.run(PLATFORM_ID, [".nes"]);
       assert.equal(sizeConflict.created, 0);
       assert.equal(sizeConflict.skipped.length, 1);
       assert.match(sizeConflict.skipped[0]?.reason ?? "", /SHA-1|大小/);
@@ -458,7 +716,7 @@ describe("rom scan import", () => {
     await withHarness(async ({ scan, prisma, scanImport, controller }) => {
       const romPath = path.join(scan, "mario.nes");
       await fs.writeFile(romPath, "123456789");
-      await scanImport.run(PLATFORM_ID);
+      await scanImport.run(PLATFORM_ID, [".nes"]);
       const rom = [...prisma.roms.values()][0];
       assert.ok(rom);
       const before = await controller.scan();
@@ -475,11 +733,76 @@ describe("rom scan import", () => {
     });
   });
 
+  it("pages unattached Roms by group and searches every file name", async () => {
+    await withHarness(async ({ scan, prisma, scanImport, controller }) => {
+      for (const name of ["alpha.nes", "bravo.nes", "charlie.nes"]) {
+        await fs.writeFile(path.join(scan, name), `bytes of ${name}`);
+      }
+      await scanImport.run(PLATFORM_ID, [".nes"]);
+      const alpha = [...prisma.roms.values()].find((row) => row.fileName === "alpha.nes")!;
+      await controller.addFileName(alpha.id, { fileName: "Hidden Alias.nes" });
+      const duplicate = await prisma.rom.create({
+        data: { platformId: PLATFORM_ID, fileName: "zulu.nes", size: 0n, sha1: alpha.sha1 },
+      });
+      await prisma.rom.create({
+        data: { platformId: "plat_gb", fileName: "delta.gb", size: 0n, sha1: alpha.sha1 },
+      });
+      await prisma.rom.create({ data: { platformId: PLATFORM_ID, fileName: "echo.nes", size: 0n } });
+      await prisma.rom.create({ data: { platformId: PLATFORM_ID, fileName: "foxtrot.nes", size: 0n } });
+
+      const first = await controller.unattachedGroups({ page: "1", pageSize: "2" });
+      assert.deepEqual(first.meta, { page: 1, pageSize: 2, total: 6 });
+      assert.deepEqual(first.data[0]?.roms.map((rom) => rom.id), [alpha.id, duplicate.id]);
+      assert.deepEqual(first.data[0]?.roms[0]?.fileNames, ["alpha.nes", "Hidden Alias.nes"]);
+      assert.deepEqual(first.data[0]?.roms.map((rom) => rom.hasFile), [true, false]);
+      assert.equal("storageKey" in first.data[0]!.roms[0]!, false);
+
+      const last = await controller.unattachedGroups({ page: "3", pageSize: "2" });
+      assert.deepEqual(last.data.map((group) => group.roms[0]?.fileName), ["echo.nes", "foxtrot.nes"]);
+
+      for (const q of ["hidden alias", "ZULU"]) {
+        const found = await controller.unattachedGroups({ q });
+        assert.equal(found.meta.total, 1);
+        assert.deepEqual(found.data[0]?.roms.map((rom) => rom.id), [alpha.id, duplicate.id]);
+      }
+      assert.equal((await controller.unattachedGroups({ q: "nothing" })).meta.total, 0);
+    });
+  });
+
+  it("lists the unattached Roms created by one scan job", async () => {
+    await withHarness(async ({ scan, prisma, controller, scanJobs }) => {
+      await prisma.rom.create({ data: { platformId: PLATFORM_ID, fileName: "older.nes", size: 0n } });
+      await fs.writeFile(path.join(scan, "b.nes"), "b");
+      await fs.writeFile(path.join(scan, "a.nes"), "a");
+      const started = await controller.importScan({ platformId: PLATFORM_ID, extensions: [".nes"] });
+      await scanJobs.settled(started.id);
+      const { data } = await controller.unattachedScanRoms(started.id);
+      assert.deepEqual(data.map((rom) => rom.fileName), ["a.nes", "b.nes"]);
+      await assert.rejects(() => controller.unattachedScanRoms("missing"), hasCode("ROM_SCAN_JOB_NOT_FOUND"));
+    });
+  });
+
+  it("prunes only missing paths from the index", async () => {
+    await withHarness(async ({ scan, storage, prisma, scanImport }) => {
+      for (let i = 0; i < 20; i++) await fs.writeFile(path.join(scan, `rom-${i}.nes`), `rom ${i % 10}`);
+      await scanImport.run(PLATFORM_ID, [".nes"]);
+      const md5Of = (i: number) => createHash("md5").update(`rom ${i}`).digest("hex");
+      assert.equal(prisma.roms.size, 10);
+      await fs.rm(path.join(scan, "rom-0.nes"));
+      await fs.rm(path.join(scan, "rom-1.nes"));
+      await fs.rm(path.join(scan, "rom-11.nes"));
+      await storage.pruneRomPaths();
+      assert.deepEqual((await storage.readRomPaths(md5Of(0))).map((r) => r.fileName), ["rom-10.nes"]);
+      assert.deepEqual(await storage.readRomPaths(md5Of(1)), []);
+      assert.equal((await storage.readRomPaths(md5Of(2))).length, 2);
+    });
+  });
+
   it("deletes a scanned Rom without removing the user's file", async () => {
     await withHarness(async ({ scan, storage, prisma, scanImport, controller }) => {
       const romPath = path.join(scan, "mario.nes");
       await fs.writeFile(romPath, "123456789");
-      await scanImport.run(PLATFORM_ID);
+      await scanImport.run(PLATFORM_ID, [".nes"]);
       const rom = [...prisma.roms.values()][0];
       assert.ok(rom);
       await controller.remove(rom.id);

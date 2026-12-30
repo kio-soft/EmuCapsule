@@ -46,12 +46,22 @@ export function detectArchive(buffer: Buffer, fileName: string): ArchiveKind {
   return null;
 }
 
-export async function checksumFile(filePath: string, fileName: string): Promise<FileChecksums> {
+export interface FileReadOptions {
+  signal?: AbortSignal;
+  /** 每读完一块数据调用一次，参数是这一块的字节数。 */
+  onBytes?: (bytes: number) => void;
+}
+
+export async function checksumFile(
+  filePath: string,
+  fileName: string,
+  options: FileReadOptions = {},
+): Promise<FileChecksums> {
   const md5 = createHash("md5");
   const sha1 = createHash("sha1");
   let crc = 0xffffffff;
   let size = 0;
-  for await (const chunk of createReadStream(filePath)) {
+  for await (const chunk of createReadStream(filePath, { signal: options.signal })) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
     md5.update(buffer);
     sha1.update(buffer);
@@ -59,6 +69,7 @@ export async function checksumFile(filePath: string, fileName: string): Promise<
     for (let i = 0; i < buffer.length; i++) {
       crc = CRC_TABLE[(crc ^ buffer[i]!) & 0xff]! ^ (crc >>> 8);
     }
+    options.onBytes?.(buffer.length);
   }
   return {
     fileName,
@@ -101,6 +112,7 @@ export async function extractZip(
   destination: string,
   maxBytes: number,
   maxFiles: number,
+  signal?: AbortSignal,
 ): Promise<string[]> {
   await fs.mkdir(destination, { recursive: true });
   const zip = await yauzl.openPromise(zipPath, { lazyEntries: true, autoClose: false });
@@ -113,6 +125,7 @@ export async function extractZip(
       zip.on("entry", (entry: yauzl.Entry) => {
         void (async () => {
           try {
+            signal?.throwIfAborted();
             if (skipEntry(entry.fileName)) {
               zip.readEntry();
               return;
@@ -133,7 +146,7 @@ export async function extractZip(
                 yield buffer;
               }
             };
-            await pipeline(limiter(), createWriteStream(target, { flags: "wx" }));
+            await pipeline(limiter(), createWriteStream(target, { flags: "wx" }), { signal });
             files.push(target);
             zip.readEntry();
           } catch (error) {
@@ -157,6 +170,7 @@ export async function collectPayloadFiles(
   fileName: string,
   workDir: string,
   maxBytes: number,
+  signal?: AbortSignal,
 ): Promise<{ archive: boolean; files: Array<{ path: string; fileName: string }> }> {
   const head = Buffer.alloc(16);
   const handle = await fs.open(sourcePath, "r");
@@ -174,9 +188,16 @@ export async function collectPayloadFiles(
     return { archive: false, files: [{ path: sourcePath, fileName }] };
   }
 
-  const extracted = await extractZip(sourcePath, path.join(workDir, "unzipped"), maxBytes, 100);
+  const extracted = await extractZip(
+    sourcePath,
+    path.join(workDir, "unzipped"),
+    maxBytes,
+    100,
+    signal,
+  );
   const files: Array<{ path: string; fileName: string }> = [];
   for (const extractedPath of extracted) {
+    signal?.throwIfAborted();
     const nestedName = path.basename(extractedPath);
     const nestedHead = Buffer.alloc(16);
     const nested = await fs.open(extractedPath, "r");
@@ -189,7 +210,7 @@ export async function collectPayloadFiles(
     const nestedKind = detectArchive(nestedHead.subarray(0, nestedRead), nestedName);
     if (nestedKind === "zip") {
       const nestedDir = path.join(workDir, `nested-${files.length}`);
-      const nestedFiles = await extractZip(extractedPath, nestedDir, maxBytes, 100);
+      const nestedFiles = await extractZip(extractedPath, nestedDir, maxBytes, 100, signal);
       for (const nestedFile of nestedFiles) {
         files.push({ path: nestedFile, fileName: path.basename(nestedFile) });
       }

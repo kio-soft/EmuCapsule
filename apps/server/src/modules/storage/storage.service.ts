@@ -127,6 +127,8 @@ export abstract class StorageService {
   abstract readRomFileNames(key: string): Promise<string[]>;
   /** 按 MD5 读取 `roms.json` 中记录过的文件名。没有条目时返回空列表。 */
   abstract readRomFileNamesByMd5(md5: string): Promise<string[]>;
+  /** 返回 `roms.json` 中有文件名包含该关键字的 MD5，忽略大小写。 */
+  abstract findRomMd5sByFileName(keyword: string): Promise<string[]>;
   /** `roms.json` 里是否已有该 MD5 的目录条目。 */
   abstract hasRomCatalog(md5: string): Promise<boolean>;
   /**
@@ -159,9 +161,11 @@ export abstract class StorageService {
   /**
    * 把扫描到的路径并入 `rom-paths.json`。
    * 同一 MD5 下去重相同的 path 与 fileName；写入后去掉已经找不到文件的路径。
+   * `prune` 为 false 时跳过清理，供扫描途中分批写入。
    */
   abstract recordRomPaths(
     entries: Array<{ md5: string; paths: RomPathRecord[] }>,
+    options?: { prune?: boolean },
   ): Promise<void>;
   /** 去掉路径索引里已经找不到文件的路径。仍存在的路径保留。 */
   abstract pruneRomPaths(): Promise<void>;

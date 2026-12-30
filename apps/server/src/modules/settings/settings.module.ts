@@ -54,6 +54,8 @@ export class SettingsService implements OnModuleInit {
   private readonly defaultLibraryDir: string;
   private savedLibraryDir: string | undefined;
   private romScanDirs: string[] = [];
+  private scanActive = false;
+  private relocating = false;
 
   constructor(
     private readonly storage: StorageService,
@@ -90,6 +92,17 @@ export class SettingsService implements OnModuleInit {
     return [...this.romScanDirs];
   }
 
+  /** 扫描期间占用游戏仓库目录，防止被迁移。返回释放函数。 */
+  holdLibraryForScan(): () => void {
+    if (this.relocating) {
+      throw new ApiError(409, "LIBRARY_DIR_RELOCATING", "正在迁移游戏仓库目录，请稍后再扫描");
+    }
+    this.scanActive = true;
+    return () => {
+      this.scanActive = false;
+    };
+  }
+
   async update(input: {
     libraryDir?: string;
     romScanDirs?: string[];
@@ -103,7 +116,18 @@ export class SettingsService implements OnModuleInit {
 
     if (input.libraryDir !== undefined) {
       const next = path.resolve(input.libraryDir);
-      await this.storage.relocateLibrary(next);
+      if (next !== previousLibrary) {
+        if (this.scanActive) {
+          throw new ApiError(409, "ROM_SCAN_JOB_ACTIVE", "正在扫描 ROM，请等扫描结束后再修改游戏仓库目录");
+        }
+        this.relocating = true;
+      }
+      try {
+        await this.storage.relocateLibrary(next);
+      } catch (error) {
+        this.relocating = false;
+        throw error;
+      }
       relocated = next !== previousLibrary;
       this.savedLibraryDir = next;
     }
@@ -122,6 +146,8 @@ export class SettingsService implements OnModuleInit {
       this.romScanDirs = previousScanDirs;
       if (relocated) await this.storage.relocateLibrary(previousLibrary);
       throw error;
+    } finally {
+      if (relocated) this.relocating = false;
     }
     return this.current();
   }

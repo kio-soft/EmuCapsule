@@ -19,6 +19,7 @@ import {
 } from "@emucapsule/shared";
 import type { CloudLink, Prisma } from "@prisma/client";
 import type { Response } from "express";
+import { z } from "zod";
 import { ApiError, notFound } from "../../common/errors";
 import {
   contains,
@@ -66,6 +67,12 @@ function linkOwner(link: CloudLink): OwnerWhere {
   throw new ApiError(500, "INTERNAL_ERROR", "网盘链接缺少归属");
 }
 
+/** 逗号分隔的归属 id，一次最多 100 个。 */
+const ownerIdsSchema = z
+  .string()
+  .transform((value) => [...new Set(value.split(",").map((item) => item.trim()))])
+  .pipe(z.array(id).min(1).max(100));
+
 const listShape = {
   q: search,
   provider: provider.optional(),
@@ -90,6 +97,7 @@ export class CloudLinkController {
           ...listShape,
           ownerType: vocabulary("ownerType", LINK_OWNER_TYPES).optional(),
           ownerId: id.optional(),
+          ownerIds: ownerIdsSchema.optional(),
         };
     const { filters, page } = listQuery(query, shape);
     const f = filters as {
@@ -98,11 +106,23 @@ export class CloudLinkController {
       isPrimary?: boolean;
       ownerType?: LinkOwnerType;
       ownerId?: string;
+      ownerIds?: string[];
     };
 
     let ownership: Prisma.CloudLinkWhereInput = {};
     if (owner) {
       ownership = await requireOwner(this.prisma, owner.type, owner.id);
+    } else if (f.ownerIds !== undefined) {
+      if (f.ownerId !== undefined) {
+        throw new ApiError(400, "VALIDATION_FAILED", "请求字段不符合要求", {
+          ownerIds: "不能与 ownerId 同时使用",
+        });
+      }
+      if (!f.ownerType) {
+        throw new ApiError(400, "CLOUD_LINK_OWNER_REQUIRED", "按 ownerIds 筛选时必须提供 ownerType");
+      }
+      const owners = { in: f.ownerIds };
+      ownership = f.ownerType === "rom" ? { romId: owners } : { releaseId: owners };
     } else if (f.ownerId !== undefined) {
       if (!f.ownerType) {
         throw new ApiError(

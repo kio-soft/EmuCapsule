@@ -1,28 +1,33 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { RouterLink, useRoute, useRouter } from "vue-router";
 import {
   REGIONS,
   VARIANT_TYPES,
   type Paginated,
   type PlatformDto,
+  type RomScanJob,
 } from "@emucapsule/shared";
 import { enc, errorMessage, get, getAll, post, settings } from "../../api/client";
 import type {
   GameSummary,
   Release,
-  RomScanImportResult,
   RomSummary,
   ServerSettings,
 } from "../../api/types";
 import AuthMedia from "../../components/AuthMedia.vue";
 import Modal from "../../components/Modal.vue";
 import Pagination from "../../components/Pagination.vue";
+import RomScanProgress from "../../components/RomScanProgress.vue";
 import UnattachedRoms from "../../components/UnattachedRoms.vue";
 import { label, notify, regionLabels, variantLabels } from "../../labels";
+import { loadScanExtensions, parseScanExtensions, saveScanExtensions } from "../../scan-extensions";
+import { isScanActive, scanCountsLabel, scanStatusLabels } from "../../scan-job";
+import { useRomScanStore } from "../../stores/rom-scan";
 
 const route = useRoute();
 const router = useRouter();
+const romScan = useRomScanStore();
 
 function q(name: string, fallback = ""): string {
   const value = route.query[name];
@@ -157,9 +162,14 @@ watch(
 );
 watch(() => settings.preferredRegion, () => void load());
 
+onMounted(() => {
+  if (!romScan.active) void romScan.sync();
+});
+
 onBeforeUnmount(() => {
   if (debounce) clearTimeout(debounce);
   sequence++;
+  romScan.dialogOpen = false;
 });
 
 const dialog = ref<"game" | "rom" | "external" | null>(null);
@@ -169,8 +179,17 @@ const newGame = ref({ title: "", platformId: "", releaseYear: "" as string | num
 const romPlatform = ref("");
 const uploaded = ref<RomSummary | null>(null);
 const scanDirsReady = ref<boolean | null>(null);
-const scanResult = ref<RomScanImportResult | null>(null);
-const createdRoms = ref<RomSummary[]>([]);
+const scanExtensions = ref("");
+const scanExtensionDrafts = new Map<string, string>();
+/** 对话框正在展示的扫描任务。 */
+const shownScanId = ref("");
+const shownScan = computed(() =>
+  shownScanId.value && romScan.job?.id === shownScanId.value ? romScan.job : null,
+);
+const scanResult = computed(() => shownScan.value?.result ?? null);
+const loadingCreated = ref(false);
+type CreatedRom = Pick<RomSummary, "id" | "fileName">;
+const createdRoms = ref<CreatedRom[]>([]);
 const selectedCreatedRom = ref("");
 const attachReleases = ref<Release[]>([]);
 const attachRelease = ref("");
@@ -190,10 +209,12 @@ function openDialog(kind: "game" | "rom" | "external"): void {
   romPlatform.value = platformId;
   uploaded.value = null;
   scanDirsReady.value = null;
-  scanResult.value = null;
+  shownScanId.value = "";
+  loadingCreated.value = false;
   createdRoms.value = [];
   selectedCreatedRom.value = "";
-  if (kind === "rom") void loadScanDirs();
+  scanExtensionDrafts.clear();
+  scanExtensions.value = extensionsFor(platformId);
   attachingExisting.value = false;
   mergeDuplicates.value = false;
   releasesLoaded.value = false;
@@ -208,6 +229,12 @@ function openDialog(kind: "game" | "rom" | "external"): void {
   };
 }
 
+function openScan(job: RomScanJob | null = romScan.active ? romScan.job : null): void {
+  openDialog("rom");
+  if (job) showScan(job);
+  else void loadScanDirs();
+}
+
 const unattached = ref<InstanceType<typeof UnattachedRoms> | null>(null);
 const attachingExisting = ref(false);
 const releasesLoaded = ref(false);
@@ -216,8 +243,94 @@ const mergeDuplicates = ref(false);
 function closeDialog(): void {
   if (saving.value) return;
   const shouldReload = Boolean(uploaded.value || scanResult.value);
+  if (scanResult.value) romScan.dismiss();
+  shownScanId.value = "";
   dialog.value = null;
   if (shouldReload) void unattached.value?.load();
+}
+
+watch(
+  () => Boolean(shownScan.value),
+  (open) => {
+    romScan.dialogOpen = open;
+  },
+  { flush: "sync" },
+);
+
+function showScan(job: RomScanJob): void {
+  shownScanId.value = job.id;
+  romPlatform.value = job.platformId;
+  formError.value = "";
+  if (!isScanActive(job)) void loadCreatedRoms(job);
+}
+
+function openScanResult(): void {
+  if (romScan.job) openScan(romScan.job);
+}
+
+function restartScan(): void {
+  const job = shownScan.value;
+  romScan.dismiss();
+  openScan();
+  if (job && platformMap.value.has(job.platformId)) changeScanPlatform(job.platformId);
+}
+
+async function loadCreatedRoms(job: RomScanJob): Promise<void> {
+  createdRoms.value = [];
+  selectedCreatedRom.value = "";
+  attachRelease.value = "";
+  attachReleases.value = [];
+  releasesLoaded.value = false;
+  if (!job.createdRomIds.length) return;
+  loadingCreated.value = true;
+  formError.value = "";
+  const current = (): boolean => shownScanId.value === job.id;
+  try {
+    const [roms, releases] = await Promise.all([
+      get<{ data: CreatedRom[] }>(`/roms/import-scan/jobs/${enc(job.id)}/unattached-roms`),
+      getAll<Release>("/releases", { platformId: job.platformId }),
+    ]);
+    if (!current()) return;
+    createdRoms.value = roms.data;
+    selectedCreatedRom.value = createdRoms.value[0]?.id ?? "";
+    attachReleases.value = releases;
+    releasesLoaded.value = true;
+  } catch (caught) {
+    if (current()) formError.value = errorMessage(caught);
+  } finally {
+    if (current()) loadingCreated.value = false;
+  }
+}
+
+watch(
+  () => romScan.job,
+  (job, previous) => {
+    if (!job) {
+      if (shownScanId.value) {
+        shownScanId.value = "";
+        void loadScanDirs();
+        void unattached.value?.load();
+      }
+      return;
+    }
+    if (previous?.id !== job.id || !isScanActive(previous) || isScanActive(job)) return;
+    void unattached.value?.load();
+    if (shownScanId.value === job.id) void loadCreatedRoms(job);
+  },
+);
+
+function extensionsFor(platformId: string): string {
+  return (
+    scanExtensionDrafts.get(platformId) ??
+    loadScanExtensions(platformId, platformMap.value.get(platformId)?.code)
+  );
+}
+
+function changeScanPlatform(platformId: string): void {
+  scanExtensionDrafts.set(romPlatform.value, scanExtensions.value);
+  romPlatform.value = platformId;
+  scanExtensions.value = extensionsFor(platformId);
+  formError.value = "";
 }
 
 async function loadScanDirs(): Promise<void> {
@@ -225,11 +338,11 @@ async function loadScanDirs(): Promise<void> {
   formError.value = "";
   try {
     const current = await get<ServerSettings>("/settings");
-    if (dialog.value === "rom" && !attachingExisting.value) {
+    if (dialog.value === "rom" && !attachingExisting.value && !shownScanId.value) {
       scanDirsReady.value = (current.romScanDirs ?? []).length > 0;
     }
   } catch (caught) {
-    if (dialog.value === "rom" && !attachingExisting.value) {
+    if (dialog.value === "rom" && !attachingExisting.value && !shownScanId.value) {
       formError.value = errorMessage(caught);
     }
   }
@@ -290,26 +403,19 @@ async function scanRoms(): Promise<void> {
     formError.value = "请选择平台";
     return;
   }
+  const parsed = parseScanExtensions(scanExtensions.value);
+  if (!parsed.extensions) {
+    formError.value = parsed.error;
+    return;
+  }
   saving.value = true;
   formError.value = "";
   try {
-    const before = new Set(
-      (await getAll<RomSummary>("/roms", { unattached: true, platformId: romPlatform.value })).map(
-        (rom) => rom.id,
-      ),
-    );
-    const result = await post<RomScanImportResult>("/roms/import-scan", {
-      platformId: romPlatform.value,
-    });
-    scanResult.value = result;
-    const after = await getAll<RomSummary>("/roms", {
-      unattached: true,
-      platformId: romPlatform.value,
-    });
-    createdRoms.value = after.filter((rom) => !before.has(rom.id));
-    selectedCreatedRom.value = createdRoms.value[0]?.id ?? "";
-    await loadAttachReleases();
-    void unattached.value?.load();
+    const platformId = romPlatform.value;
+    if (await romScan.begin(platformId, parsed.extensions)) {
+      saveScanExtensions(platformId, parsed.extensions);
+    }
+    if (romScan.job && dialog.value === "rom") showScan(romScan.job);
   } catch (caught) {
     formError.value = errorMessage(caught);
     if (formError.value.includes("扫描目录")) scanDirsReady.value = false;
@@ -359,7 +465,11 @@ async function attach(): Promise<void> {
       createdRoms.value = createdRoms.value.filter((item) => item.id !== rom.id);
       selectedCreatedRom.value = createdRoms.value[0]?.id ?? "";
       attachRelease.value = "";
-      if (!createdRoms.value.length) dialog.value = null;
+      if (!createdRoms.value.length) {
+        romScan.dismiss();
+        shownScanId.value = "";
+        dialog.value = null;
+      }
     } else {
       dialog.value = null;
     }
@@ -388,10 +498,45 @@ watch(
         <p class="muted">{{ total }} 款游戏 · {{ platforms.length }} 个平台</p>
       </div>
       <div class="row">
-        <button type="button" @click="openDialog('rom')">扫描 ROM</button>
+        <button type="button" @click="openScan()">
+          {{ romScan.active ? "查看扫描进度" : "扫描 ROM" }}
+        </button>
         <button type="button" @click="openDialog('external')">添加外部 ROM</button>
         <button type="button" class="primary" @click="openDialog('game')">添加游戏</button>
       </div>
+    </div>
+
+    <div v-if="romScan.visible" class="panel scan-panel" aria-label="ROM 扫描任务" role="region">
+      <div class="row between">
+        <div class="row">
+          <strong>ROM 扫描 · {{ romScan.visible.platformName }}</strong>
+          <span :class="['badge', `status-${romScan.visible.status}`]">
+            {{ scanStatusLabels[romScan.visible.status] }}
+          </span>
+        </div>
+        <div class="row">
+          <button
+            v-if="romScan.active"
+            type="button"
+            class="small"
+            :disabled="romScan.visible.status === 'cancelling'"
+            @click="romScan.cancel()"
+          >
+            取消扫描
+          </button>
+          <template v-else>
+            <button type="button" class="small" @click="openScanResult">查看结果</button>
+            <button type="button" class="small ghost" @click="romScan.dismiss()">关闭</button>
+          </template>
+        </div>
+      </div>
+      <RomScanProgress v-if="romScan.active" :job="romScan.visible" :error="romScan.connectionError" />
+      <template v-else>
+        <span v-if="romScan.visible.error" class="error-text">{{ romScan.visible.error }}</span>
+        <span class="muted">
+          检查了 {{ romScan.visible.counts.scanned }} 个文件 · {{ scanCountsLabel(romScan.visible) }}
+        </span>
+      </template>
     </div>
 
     <div class="platform-tabs" aria-label="平台筛选">
@@ -566,8 +711,21 @@ watch(
       "
       @close="closeDialog"
     >
+      <div v-if="shownScan && !scanResult" class="form">
+        <p class="muted small-text break">
+          {{ shownScan.platformName }} · {{ shownScan.extensions.join(", ") }}
+        </p>
+        <RomScanProgress :job="shownScan" :error="romScan.connectionError" />
+        <p class="muted small-text">关闭窗口后扫描会在后台继续，可以随时在仓库主页查看进度。</p>
+        <div class="form-actions">
+          <button type="button" :disabled="shownScan.status === 'cancelling'" @click="romScan.cancel()">
+            取消扫描
+          </button>
+          <button type="button" class="primary" @click="closeDialog">后台运行</button>
+        </div>
+      </div>
       <form
-        v-if="!scanResult && !uploaded && dialog === 'rom'"
+        v-else-if="!scanResult && !uploaded && dialog === 'rom'"
         class="form"
         @submit.prevent="scanRoms"
       >
@@ -582,10 +740,30 @@ watch(
         </p>
         <label>
           平台
-          <select v-model="romPlatform" required :disabled="scanDirsReady !== true">
+          <select
+            :value="romPlatform"
+            required
+            :disabled="scanDirsReady !== true || saving"
+            @change="changeScanPlatform(valueOf($event))"
+          >
             <option v-for="p in platforms" :key="p.id" :value="p.id">{{ p.name }}</option>
           </select>
         </label>
+        <div class="form-field">
+          <label for="scan-extensions">扩展名</label>
+          <input
+            id="scan-extensions"
+            v-model="scanExtensions"
+            placeholder="例如 .nes, .fds"
+            aria-describedby="scan-extensions-hint"
+            autocomplete="off"
+            spellcheck="false"
+            :disabled="scanDirsReady !== true || saving"
+          />
+          <p id="scan-extensions-hint" class="muted small-text">
+            只导入这些扩展名的文件，多个用逗号或空格分隔。zip 会自动打开，按包内文件的扩展名筛选。
+          </p>
+        </div>
         <p v-if="formError" class="alert error">
           {{ formError }}
           <button
@@ -600,7 +778,7 @@ watch(
         <div class="form-actions">
           <button type="button" :disabled="saving" @click="closeDialog">取消</button>
           <button type="submit" class="primary" :disabled="saving || scanDirsReady !== true">
-            {{ saving ? "正在扫描…" : "开始扫描" }}
+            {{ saving ? "正在启动…" : "开始扫描" }}
           </button>
         </div>
       </form>
@@ -633,10 +811,19 @@ watch(
           </button>
         </div>
       </form>
-      <div v-else-if="scanResult && !attachingExisting" class="form">
+      <div v-else-if="shownScan && scanResult && !attachingExisting" class="form">
+        <p v-if="shownScan.status === 'failed'" class="alert error">扫描中断：{{ shownScan.error }}</p>
         <p>
-          扫描完成。检查了 {{ scanResult.scanned }} 个文件，新建 {{ scanResult.created }} 条记录，补记
+          {{
+            shownScan.status === "completed"
+              ? "扫描完成。"
+              : (shownScan.status === "cancelled" ? "扫描已取消。" : "") +
+                (scanResult.created > 0 ? "已导入的 ROM 会保留。" : "")
+          }}检查了 {{ scanResult.scanned }} 个文件，新建 {{ scanResult.created }} 条记录，补记
           {{ scanResult.fileNamesAdded }} 个文件名。
+          <template v-if="scanResult.filtered > 0">
+            有 {{ scanResult.filtered }} 个文件因扩展名不匹配被忽略。
+          </template>
         </p>
         <div v-if="scanResult.skipped.length">
           <p class="muted small-text">跳过 {{ scanResult.skipped.length }} 项：</p>
@@ -654,10 +841,11 @@ watch(
             </li>
           </ul>
         </div>
-        <p v-if="createdRoms.length" class="muted small-text">
+        <p v-if="loadingCreated" class="muted small-text">正在读取新建的 ROM…</p>
+        <p v-else-if="createdRoms.length" class="muted small-text">
           新建的未关联 ROM 可以挂到发行，也可以留在「未关联的 ROM」。
         </p>
-        <p v-else class="muted small-text">
+        <p v-else-if="!formError" class="muted small-text">
           这次没有新建未关联 ROM。已入库的记录会保留在「未关联的 ROM」或原有发行中。
         </p>
         <template v-if="createdRoms.length">
@@ -682,8 +870,19 @@ watch(
             </select>
           </label>
         </template>
-        <p v-if="formError" class="alert error">{{ formError }}</p>
+        <p v-if="formError" class="alert error">
+          {{ formError }}
+          <button v-if="!releasesLoaded" type="button" @click="loadCreatedRoms(shownScan)">重试</button>
+        </p>
         <div class="form-actions">
+          <button
+            v-if="shownScan.status !== 'completed'"
+            type="button"
+            :disabled="saving"
+            @click="restartScan"
+          >
+            重新扫描
+          </button>
           <button type="button" :disabled="saving" @click="closeDialog">完成</button>
           <button
             v-if="createdRoms.length"

@@ -6,10 +6,16 @@ import LoginForm from "./components/LoginForm.vue";
 import { toasts } from "./labels";
 import { useHealthStore } from "./stores/health";
 import { useDownloadsStore } from "./stores/downloads";
+import { useRomScanStore } from "./stores/rom-scan";
+import { scanPercent, scanStatusLabels } from "./scan-job";
 
 const health = useHealthStore();
 const downloads = useDownloadsStore();
 downloads.start();
+const romScan = useRomScanStore();
+romScan.start();
+const scanJob = computed(() => (route.name === "library" ? null : romScan.visible));
+const scanValue = computed(() => (scanJob.value ? scanPercent(scanJob.value) : null));
 const route = useRoute();
 const router = useRouter();
 
@@ -83,6 +89,26 @@ function loggedIn(): void {
           设置
         </RouterLink>
       </nav>
+      <RouterLink v-if="scanJob" to="/" class="scan-indicator">
+        <span class="row between nowrap">
+          <strong>ROM 扫描</strong>
+          <span class="muted">
+            {{ romScan.active && scanValue !== null ? `${scanValue}%` : scanStatusLabels[scanJob.status] }}
+          </span>
+        </span>
+        <span
+          v-if="romScan.active"
+          :class="['progress', { indeterminate: scanValue === null }]"
+          role="progressbar"
+          aria-label="ROM 扫描进度"
+          aria-valuemin="0"
+          aria-valuemax="100"
+          :aria-valuenow="scanValue ?? undefined"
+        >
+          <span :style="scanValue === null ? undefined : { width: `${scanValue}%` }" />
+        </span>
+        <span class="muted">{{ scanJob.platformName }} · 新建 {{ scanJob.counts.created }}</span>
+      </RouterLink>
       <div class="sidebar-footer">
         <div class="health">
           <span :class="['dot', health.report?.status === 'ok' ? 'ok' : health.loading ? '' : 'bad']" />

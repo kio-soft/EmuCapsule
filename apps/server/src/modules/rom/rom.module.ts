@@ -15,7 +15,14 @@ import {
   UseInterceptors,
 } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
-import type { DirectDownloadDto, Paginated } from "@emucapsule/shared";
+import {
+  isArchiveExtension,
+  MAX_ROM_EXTENSIONS,
+  normalizeRomExtension,
+  type DirectDownloadDto,
+  type Paginated,
+  type RomScanJob,
+} from "@emucapsule/shared";
 import type { Prisma, Rom } from "@prisma/client";
 import type { Request, Response } from "express";
 import { z } from "zod";
@@ -33,6 +40,7 @@ import {
   requiredText,
   search,
   serialize,
+  slice,
   text,
   type Query as QueryParams,
 } from "../../common/validation";
@@ -54,12 +62,14 @@ import { SettingsModule } from "../settings/settings.module";
 import { StorageCleanupService } from "../storage/storage-cleanup.service";
 import { StorageService, type StoredObject } from "../storage/storage.service";
 import { openRomFile, romFileNames, romHasFile } from "./rom-file";
+import { filterRomGroups, groupRoms, mapLimited } from "./rom-groups";
 import {
   requireUpload,
   UploadInterceptor,
   type UploadedFile,
 } from "../storage/upload.interceptor";
-import { RomScanImportService, type RomScanImportResult } from "./rom-scan-import.service";
+import { RomScanImportService } from "./rom-scan-import.service";
+import { RomScanJobService } from "./rom-scan-job.service";
 import { RomStorageMigrationService } from "./rom-storage-migration.service";
 
 export const fileNameSchema = requiredText.refine(
@@ -75,6 +85,36 @@ const uploadSchema = z
     platformId: id,
     fileName: fileNameSchema.optional(),
     notes: text.optional(),
+  })
+  .strict();
+
+const romExtensionSchema = z
+  .string()
+  .max(100)
+  .transform((value, context) => {
+    const extension = normalizeRomExtension(value);
+    if (!extension) {
+      context.addIssue({ code: z.ZodIssueCode.custom, message: "扩展名格式无效" });
+      return z.NEVER;
+    }
+    if (isArchiveExtension(extension)) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "请填写压缩包内 ROM 文件的扩展名",
+      });
+      return z.NEVER;
+    }
+    return extension;
+  });
+
+const importScanSchema = z
+  .object({
+    platformId: id,
+    extensions: z
+      .array(romExtensionSchema)
+      .min(1)
+      .max(MAX_ROM_EXTENSIONS)
+      .transform((values) => [...new Set(values)]),
   })
   .strict();
 
@@ -121,6 +161,30 @@ const externalSchema = z
 
 type RomDto = Omit<Rom, "size"> & { size: number };
 
+const romListSelect = {
+  id: true,
+  platformId: true,
+  fileName: true,
+  size: true,
+  md5: true,
+  sha1: true,
+  crc32: true,
+  storageKey: true,
+} satisfies Prisma.RomSelect;
+
+type RomListRow = Prisma.RomGetPayload<{ select: typeof romListSelect }>;
+
+type RomListItem = Omit<RomListRow, "size" | "storageKey"> & {
+  size: number;
+  fileNames: string[];
+  hasFile: boolean;
+};
+
+/** 同时检查的文件数。 */
+const FILE_CHECK_CONCURRENCY = 8;
+/** 单次按 id 查询的数量上限。 */
+const ID_BATCH = 5000;
+
 export function checksumHeaders(rom: {
   crc32: string | null;
   md5: string | null;
@@ -142,23 +206,11 @@ export class RomController {
     private readonly auth: AuthService,
     private readonly config: ConfigService,
     private readonly cloudFiles: CloudLinkStorageService,
-    private readonly scanImport: RomScanImportService,
+    private readonly scanJobs: RomScanJobService,
   ) {}
 
   @Get()
-  async list(@Query() query: QueryParams): Promise<
-    Paginated<{
-      id: string;
-      platformId: string;
-      fileName: string;
-      size: number;
-      md5: string | null;
-      sha1: string | null;
-      crc32: string | null;
-      fileNames: string[];
-      hasFile: boolean;
-    }>
-  > {
+  async list(@Query() query: QueryParams): Promise<Paginated<RomListItem>> {
     const { filters, page } = listQuery(query, {
       q: search,
       platformId: id.optional(),
@@ -205,35 +257,99 @@ export class RomController {
         orderBy: [{ fileName: "asc" }, { id: "asc" }],
         skip: page.skip,
         take: page.take,
-        select: {
-          id: true,
-          platformId: true,
-          fileName: true,
-          size: true,
-          md5: true,
-          sha1: true,
-          crc32: true,
-          storageKey: true,
-        },
+        select: romListSelect,
       }),
       this.prisma.rom.count({ where }),
     ]);
-    const items = [];
-    for (const { storageKey, ...row } of rows) {
-      items.push({
-        ...serialize(row),
-        fileNames: await romFileNames(this.storage, { ...row, storageKey }),
-        hasFile: await romHasFile(this.storage, { storageKey, md5: row.md5 }),
-      });
-    }
+    const items = await mapLimited(rows, FILE_CHECK_CONCURRENCY, (row) => this.listItem(row));
     return paginated(items, total, page);
   }
 
+  /** 未关联 ROM 按同平台、相同 SHA-1 分组后分页。只检查当前页的文件。 */
+  @Get("unattached-groups")
+  async unattachedGroups(
+    @Query() query: QueryParams,
+  ): Promise<Paginated<{ key: string; roms: RomListItem[] }>> {
+    const { filters, page } = listQuery(query, { q: search });
+    const rows = await this.prisma.rom.findMany({
+      where: { releases: { none: {} } },
+      orderBy: [{ fileName: "asc" }, { id: "asc" }],
+      select: romListSelect,
+    });
+    let groups = groupRoms(rows);
+    if (filters.q) {
+      const aliasMatches = new Set(await this.storage.findRomMd5sByFileName(filters.q));
+      groups = filterRomGroups(groups, filters.q, aliasMatches);
+    }
+    const current = slice(groups, page);
+    const items = await mapLimited(
+      current.data.flatMap((group) => group.roms),
+      FILE_CHECK_CONCURRENCY,
+      (row) => this.listItem(row),
+    );
+    const byId = new Map(items.map((item) => [item.id, item]));
+    return paginated(
+      current.data.map((group) => ({
+        key: group.key,
+        roms: group.roms.map((row) => byId.get(row.id)!),
+      })),
+      current.meta.total,
+      page,
+    );
+  }
+
+  private async listItem({ storageKey, ...row }: RomListRow): Promise<RomListItem> {
+    return {
+      ...serialize(row),
+      fileNames: await romFileNames(this.storage, { ...row, storageKey }),
+      hasFile: await romHasFile(this.storage, { storageKey, md5: row.md5 }),
+    };
+  }
+
   @Post("import-scan")
+  @HttpCode(202)
+  importScan(@Body() body: unknown): Promise<RomScanJob> {
+    const input = parse(importScanSchema, body);
+    return this.scanJobs.start(input.platformId, input.extensions);
+  }
+
+  @Get("import-scan/jobs")
+  listScanJobs(@Query() query: QueryParams): Paginated<RomScanJob> {
+    const { page } = listQuery(query, {});
+    return slice(this.scanJobs.list(), page);
+  }
+
+  @Get("import-scan/jobs/:jobId")
+  getScanJob(@Param("jobId") jobId: string): RomScanJob {
+    return this.scanJobs.get(jobId);
+  }
+
+  /** 该任务新建、目前仍未关联的 ROM。只读数据库，不检查文件。 */
+  @Get("import-scan/jobs/:jobId/unattached-roms")
+  async unattachedScanRoms(
+    @Param("jobId") jobId: string,
+  ): Promise<{ data: Array<{ id: string; fileName: string }> }> {
+    const ids = this.scanJobs.get(jobId).createdRomIds;
+    const data: Array<{ id: string; fileName: string }> = [];
+    for (let start = 0; start < ids.length; start += ID_BATCH) {
+      data.push(
+        ...(await this.prisma.rom.findMany({
+          where: { id: { in: ids.slice(start, start + ID_BATCH) }, releases: { none: {} } },
+          orderBy: [{ fileName: "asc" }, { id: "asc" }],
+          select: { id: true, fileName: true },
+        })),
+      );
+    }
+    if (ids.length > ID_BATCH) {
+      data.sort((a, b) => a.fileName.localeCompare(b.fileName) || a.id.localeCompare(b.id));
+    }
+    return { data };
+  }
+
+  @Post("import-scan/jobs/:jobId/cancel")
   @HttpCode(200)
-  importScan(@Body() body: unknown): Promise<RomScanImportResult> {
-    const input = parse(z.object({ platformId: id }).strict(), body);
-    return this.scanImport.run(input.platformId);
+  cancelScanJob(@Param("jobId") jobId: string): RomScanJob {
+    return this.scanJobs.cancel(jobId);
   }
 
   @Post("scan")
@@ -669,6 +785,6 @@ type CatalogRom = {
 @Module({
   imports: [CloudLinkModule, SettingsModule],
   controllers: [RomController],
-  providers: [RomStorageMigrationService, RomScanImportService],
+  providers: [RomStorageMigrationService, RomScanImportService, RomScanJobService],
 })
 export class RomModule {}

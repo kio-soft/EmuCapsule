@@ -9,7 +9,7 @@
     "dev:vite": "vite",
     "build": "vue-tsc --noEmit -p tsconfig.json && vite build",
     "lint": "vue-tsc --noEmit -p tsconfig.json",
-    "test": "tsx --test src/health-label.test.ts src/download/queue.test.ts",
+    "test": "tsx --test src/health-label.test.ts src/scan-extensions.test.ts src/scan-job.test.ts src/unattached-roms.test.ts src/download/queue.test.ts",
     "preview": "vite preview"
   },
   "dependencies": {

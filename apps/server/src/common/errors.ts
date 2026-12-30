@@ -25,6 +25,7 @@ const NOT_FOUND: Record<string, string> = {
   GAME: "找不到这个游戏",
   RELEASE: "找不到这个发行",
   ROM: "找不到这个 ROM",
+  ROM_SCAN_JOB: "找不到这个扫描任务",
   MEDIA: "找不到这个媒体资源",
   CLOUD_LINK: "找不到这个网盘链接",
   DOWNLOAD_TASK: "找不到这条下载登记",
